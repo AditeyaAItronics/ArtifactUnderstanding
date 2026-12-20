@@ -1,0 +1,398 @@
+# ArtifactUnderstanding — Design & Implementation Plan
+
+- **Date:** 2026-12-20
+- **Branch:** `dev` (the only working branch — no feature branches)
+- **Status:** Draft for review — no code written yet
+
+---
+
+## 1. Goal
+
+A multi-tenant web application where each signed-in user uploads **documents**, gets an
+automatic **AI analysis** of each one, can **chat with a document**, and can **search their
+own library**. Every user is their own tenant: **no user can ever see, search, chat with, or
+infer the existence of another user's data.**
+
+### In scope (v1)
+
+- Sign in with Google (only login method)
+- Upload documents: PDF, DOCX, TXT, Markdown (size-capped)
+- Text extraction; original file discarded after extraction
+- Automatic analysis on upload: summary, key points, tags, document type
+- Chat with a single document, history saved per document
+- Library search: full-text over filename / content / tags, plus filters
+- Delete a document (and its analysis + chat history)
+- Deployed on Railway: one app service + one Postgres database
+
+### Out of scope (v1) — candidates for phase 2
+
+- Chat across the whole library (needs embeddings + pgvector; Groq has no embedding API)
+- Storing / downloading original files (would need object storage, e.g. R2/S3)
+- Images, scanned PDFs (OCR), code, spreadsheets
+- Organizations / teams / sharing between users
+- Email-password login, MFA, account deletion self-service UI (admin script only in v1)
+- Billing, quotas beyond simple per-user limits
+
+---
+
+## 2. Decisions recap
+
+| Area | Decision |
+|---|---|
+| Tenancy | One user = one tenant; strict per-user isolation |
+| Auth | Google OAuth (authorization-code + PKCE), server-side; our own session cookie |
+| Frontend | React + TypeScript (Vite), served by the backend from the same origin |
+| Backend | Python 3.12, FastAPI, SQLAlchemy 2 (async) + Alembic |
+| AI | Google ADK 2.x (`google-adk>=2.6,<3`) with Groq via ADK's LiteLLM connector (`groq/llama-3.3-70b-versatile` by default, configurable) |
+| Database | Railway Postgres; Row-Level Security as a backstop to app-level scoping |
+| File storage | Extracted text only, stored in Postgres |
+| Deployment | Single Railway service built from a multi-stage Dockerfile + Railway Postgres |
+
+---
+
+## 3. Architecture
+
+```
+Browser (React SPA)
+   │  same origin, HttpOnly session cookie
+   ▼
+Railway service: FastAPI (uvicorn)
+   ├── /api/auth/*      Google OAuth, session, logout
+   ├── /api/documents*  upload, list/search, detail, delete
+   ├── /api/documents/{id}/chat   chat with one document
+   ├── /api/health      liveness/readiness
+   ├── /*               built React static files (SPA fallback to index.html)
+   │
+   ├── Ingestion: validate → extract text → store → enqueue analysis
+   ├── Analysis worker (in-process background task) → ADK analysis agent → Groq
+   └── Chat → ADK chat agent (+ scoped tools) → Groq
+   │
+   ▼
+Railway Postgres (RLS enforced on all user-owned tables)
+```
+
+**Why one service:** same-origin means no CORS and a first-party `SameSite=Lax` cookie, which
+is the simplest and safest setup for OAuth sessions. Splitting frontend/backend later is easy.
+
+---
+
+## 4. Repository layout (target)
+
+```
+/
+├── backend/
+│   ├── app/
+│   │   ├── main.py            FastAPI app factory, static file mounting, routers
+│   │   ├── config.py          settings from env vars (pydantic-settings)
+│   │   ├── db/                engine, session, per-request tenant context, models
+│   │   ├── auth/              Google OAuth, session cookie, current-user dependency
+│   │   ├── documents/         routes, repository, extraction, search
+│   │   ├── analysis/          ADK analysis agent, worker, prompts, schemas
+│   │   ├── chat/              ADK chat agent, tools, routes, history repository
+│   │   └── security/          CSRF check, rate limiting, upload validation
+│   ├── migrations/            Alembic
+│   ├── tests/
+│   └── pyproject.toml
+├── frontend/
+│   ├── src/
+│   │   ├── api/               typed API client
+│   │   ├── pages/             Login, Library, DocumentDetail, NotFound
+│   │   ├── components/        UploadDropzone, DocumentList, AnalysisPanel, ChatPanel, SearchBar
+│   │   └── hooks/
+│   ├── package.json
+│   └── vite.config.ts
+├── Dockerfile                 multi-stage: build frontend → python runtime with static files
+├── railway.toml               build + deploy config, healthcheck
+├── docker-compose.yml         local Postgres for development
+├── .env.example
+├── docs/plans/                this document
+└── README.md                  setup, local dev, deploy instructions
+```
+
+---
+
+## 5. Data model
+
+All primary keys are UUIDs. All timestamps are `timestamptz`.
+
+| Table | Columns | Notes |
+|---|---|---|
+| `users` | `id`, `google_sub` (unique), `email`, `name`, `avatar_url`, `created_at`, `last_login_at` | The tenant. Not RLS-filtered for login lookup; only touched by the auth module. |
+| `documents` | `id`, `user_id` → users (cascade), `filename`, `mime_type`, `size_bytes`, `char_count`, `text`, `search_vector` (tsvector, generated from filename + text, GIN index), `status` (`pending` / `analyzing` / `ready` / `failed`), `error`, `attempts`, `created_at`, `updated_at` | Index on `(user_id, created_at desc)`. |
+| `analyses` | `document_id` (PK, → documents cascade), `user_id`, `summary`, `key_points` (jsonb array of strings), `tags` (text[], GIN index), `doc_type`, `model`, `created_at` | `user_id` duplicated so RLS needs no join. |
+| `document_chunks` | `id`, `document_id` (→ documents cascade), `user_id`, `ordinal`, `content`, `search_vector` (tsvector, GIN index) | Paragraph-boundary chunks (~2k chars, small overlap) written at extraction time. Used by map-reduce analysis and the chat agent's in-document search. |
+| `chat_messages` | `id`, `document_id` (→ documents cascade), `user_id`, `role` (`user` / `assistant`), `content`, `created_at` | Index on `(document_id, created_at)`. |
+
+### Change from the earlier sketch: chat history in our own table
+
+Earlier we considered ADK's `DatabaseSessionService` for chat history. ADK manages its own
+tables and its own DB connections, so they **would not be covered by our RLS policies**.
+Because isolation is a hard requirement, chat history lives in our own RLS-protected
+`chat_messages` table. For each chat turn we build a short-lived ADK session in memory
+(`InMemorySessionService`), seed it with the recent history from `chat_messages`, run the
+agent, then persist the new user and assistant messages. Nothing user-owned lives outside
+RLS-protected tables.
+
+### Row-Level Security design
+
+- A migration creates a `NOLOGIN` role `app_tenant` with only `SELECT/INSERT/UPDATE/DELETE`
+  on `documents`, `analyses`, `document_chunks`, `chat_messages`.
+- RLS is `ENABLE`d and `FORCE`d on those four tables. Policy on each:
+  `user_id = current_setting('app.user_id')::uuid` for `USING` and `WITH CHECK`.
+- Railway's `DATABASE_URL` connects as a superuser-like owner, and **superusers bypass RLS**.
+  So every tenant-scoped transaction begins with `SET LOCAL ROLE app_tenant` and
+  `SET LOCAL app.user_id = '<uuid>'`. `SET LOCAL` resets at transaction end, so pooled
+  connections never leak a previous user's context.
+- If `app.user_id` is unset, `current_setting` fails → query errors instead of returning data
+  (fail closed). Use `current_setting('app.user_id', true)` only where a NULL-safe compare
+  deliberately yields zero rows.
+- The auth module (user lookup/creation) and migrations run without the tenant role.
+- The background analysis worker also opens tenant-scoped transactions using the document
+  owner's `user_id`.
+
+---
+
+## 6. Authentication
+
+**Google Cloud setup (manual, once):** create an OAuth 2.0 Client (Web application) with
+authorized redirect URIs `https://<railway-domain>/api/auth/google/callback` and
+`http://localhost:8000/api/auth/google/callback`. Scopes: `openid email profile`.
+
+**Flow:**
+1. `GET /api/auth/google/login` — generate `state` and PKCE verifier; store both in a
+   short-lived (10 min) signed HttpOnly cookie; redirect to Google.
+2. `GET /api/auth/google/callback` — verify `state` matches; exchange code (with PKCE
+   verifier); verify ID token signature, issuer, audience = our client id, expiry, and
+   `email_verified`; upsert user by `google_sub`; set session cookie; redirect to `/`.
+3. Session cookie: signed (itsdangerous or equivalent), contains user id + issued-at,
+   HttpOnly, `Secure` (in production), `SameSite=Lax`, 7-day max age, rolling refresh.
+   No Google access/refresh tokens are stored.
+4. `GET /api/me` — current user or 401.
+5. `POST /api/auth/logout` — clears cookie.
+
+**CSRF:** `SameSite=Lax` plus a required `X-Requested-With: fetch` header on all
+non-GET `/api` requests (browsers cannot set it cross-site without CORS preflight, which we
+never allow).
+
+---
+
+## 7. HTTP API
+
+All under `/api`, JSON, session required unless noted. A resource owned by another user (or
+non-existent) returns **404**, never 403.
+
+| Method & path | Purpose |
+|---|---|
+| `GET /health` | No auth. Returns ok + DB reachability. Used by Railway healthcheck. |
+| `GET /auth/google/login`, `GET /auth/google/callback`, `POST /auth/logout`, `GET /me` | See §6. |
+| `POST /documents` | Multipart upload (one file). Validates, extracts, stores, enqueues analysis. Returns document with `status: pending`. |
+| `GET /documents` | List/search. Query params: `q` (full text), `tag`, `doc_type`, `status`, `page`, `page_size` (max 50). Returns items with title, status, tags, doc_type, snippet (when `q`), created_at. |
+| `GET /documents/{id}` | Document metadata + analysis (if ready) + text preview length info. |
+| `GET /documents/{id}/text` | Full extracted text (for the viewer pane). |
+| `POST /documents/{id}/reanalyze` | Re-run analysis (allowed when `failed` or `ready`). |
+| `DELETE /documents/{id}` | Deletes document, analysis, chat history (cascade). |
+| `GET /documents/{id}/chat` | Chat history for the document. |
+| `POST /documents/{id}/chat` | Send a message; returns assistant reply. Streaming (SSE) is a stretch goal; v1 returns the full reply. |
+| `DELETE /documents/{id}/chat` | Clear chat history for the document. |
+| `GET /tags` | The current user's distinct tags with counts (for filter UI). |
+
+Error shape: `{ "error": { "code": "...", "message": "..." } }` with appropriate status.
+
+---
+
+## 8. Document ingestion
+
+1. **Validate:** extension and sniffed MIME must agree and be one of PDF / DOCX / TXT / MD;
+   size ≤ `MAX_UPLOAD_MB` (default 10 MB); reject encrypted PDFs; per-user cap on document
+   count (default 200) and on uploads per hour (default 30).
+2. **Extract text:**
+   - PDF → `pypdf` (text layer only; if extracted text is near-empty, mark `failed` with
+     "No selectable text — scanned PDFs are not supported yet").
+   - DOCX → `python-docx` (paragraphs + tables).
+   - TXT / MD → decode as UTF-8 with fallback detection (`charset-normalizer`).
+   - Normalize whitespace; enforce a max extracted length (default 1,000,000 chars).
+3. **Store** the document row (`status = pending`) and its chunks in one transaction; discard the uploaded bytes.
+4. **Enqueue** analysis as an in-process background task (bounded `asyncio` worker pool,
+   concurrency default 2 to respect Groq rate limits).
+5. **Startup recovery:** on boot, any document left `pending` or `analyzing` (e.g. after a
+   Railway redeploy) is re-queued. `attempts` caps retries at 3 → then `failed`.
+
+A separate job queue (Redis, Celery) is deliberately not used in v1; the in-process worker
+plus startup recovery is sufficient at this scale and keeps Railway to two components.
+
+---
+
+## 9. AI agents (Google ADK 2.x + Groq)
+
+**Model wiring:** ADK `LiteLlm` model wrapper with model string from `GROQ_MODEL`
+(default `groq/llama-3.3-70b-versatile`); `GROQ_API_KEY` from environment. Verify at
+implementation time the exact ADK 2.x import paths and runner API against the installed
+version, and that the chosen Groq model is still offered.
+
+### 9.1 Analysis agent
+
+- ADK `LlmAgent` with a strict output schema: `summary` (≤ ~200 words), `key_points`
+  (3–10 strings), `tags` (3–8 lowercase short strings), `doc_type` (one of a fixed list:
+  report, article, contract, invoice, resume, manual, notes, email, research paper,
+  presentation text, other).
+- **Long documents:** Groq context windows and rate limits mean we cannot always send the
+  full text. Strategy: if text fits a configurable budget (default ~60k chars), single pass.
+  Otherwise **map-reduce**: split into overlapping chunks on paragraph boundaries, summarize
+  each chunk (map), then run the analysis agent over the chunk summaries (reduce).
+- Run with an ephemeral in-memory ADK session — nothing persisted by ADK.
+- Validate the JSON result; on schema failure retry once with a repair instruction; then
+  mark `failed` with a readable error. Transient Groq errors (429/5xx) retry with backoff.
+- Write `analyses` row and set `status = ready` in one tenant-scoped transaction.
+
+### 9.2 Chat agent
+
+- ADK `LlmAgent` instructed to answer **only from the given document**, cite short quotes,
+  and say so when the answer isn't in the document.
+- **Context:** for documents within the text budget, include the full text in the system
+  context. For longer documents, give the agent a tool `search_in_document(query)` that runs
+  Postgres full-text search over that document's paragraphs/chunks and returns the top
+  passages, plus the stored analysis summary as orientation.
+- **Tool scoping (critical):** tools never accept a document id or user id from the model.
+  The document id and user id are placed in the ADK session state by our server before the
+  run; tools read them from the tool context and query through the tenant-scoped repository.
+  A model (or prompt injection inside a document) therefore cannot reach any other document.
+- **History:** last N turns (default 20) loaded from `chat_messages`, seeded into an
+  in-memory ADK session; new user + assistant messages persisted after the run.
+- **Prompt injection posture:** document text is wrapped and labeled as untrusted data in the
+  prompt; the agent has no tools with side effects (read-only, single-document scope).
+
+---
+
+## 10. Search
+
+- Postgres full-text search: `search_vector` = weighted `filename` (A) + `text` (B);
+  tags filtered via array containment. Query parsed with `websearch_to_tsquery('english', q)`
+  so users can type natural queries, quotes, and `-exclusions`.
+- Ranking with `ts_rank_cd`; snippets via `ts_headline` (limited fragment length).
+- Always scoped by RLS + explicit `user_id` filter. Pagination by page/page_size.
+- Empty `q` → list newest first with filters applied.
+
+---
+
+## 11. Frontend (React + TypeScript)
+
+- **Tooling:** Vite, React Router, TanStack Query for server state, a small typed fetch
+  client that always sends `credentials: 'same-origin'` and `X-Requested-With`.
+  Styling: Tailwind CSS (or plain CSS modules — choose at implementation; keep it minimal).
+- **Pages:**
+  - **Login** — product blurb + "Sign in with Google" button (full-page navigation to
+    `/api/auth/google/login`).
+  - **Library** — upload dropzone (drag-and-drop + file picker, shows per-file progress and
+    validation errors), search bar, tag and type filters, document list with status badges.
+    Polls documents in `pending`/`analyzing` until they settle.
+  - **Document detail** — left: analysis panel (summary, key points, tags, type, re-analyze);
+    right: chat panel (history, input, clear chat). Toggle to view extracted text.
+    Delete with confirmation.
+  - **Not found** — also used when a document 404s (including other users' ids).
+- **Auth handling:** app boot calls `/api/me`; 401 anywhere → route to Login.
+- **Dev:** Vite dev server proxies `/api` to `localhost:8000` so cookies stay same-origin.
+- **Build:** `vite build` output copied into the backend image and served by FastAPI, with
+  SPA fallback for client routes and long-cache headers for hashed assets.
+
+---
+
+## 12. Security checklist
+
+- Tenant isolation: repository layer requires current user; RLS forced; 404 on foreign ids;
+  ADK tools take scope only from server-set session state.
+- Cookies: HttpOnly, Secure, SameSite=Lax, signed; `SESSION_SECRET` ≥ 32 random bytes.
+- CSRF header check on mutating requests; no CORS enabled.
+- Upload: type sniffing, size cap, decompression-bomb guard for DOCX (zip size limits),
+  encrypted-PDF rejection, extraction timeouts.
+- Rate limits: per-user upload and chat limits (in-memory token bucket is acceptable for a
+  single instance; note to move to Postgres/Redis if scaled horizontally).
+- Security headers: CSP (self only + Google avatar host), `X-Content-Type-Options`,
+  `Referrer-Policy`, `frame-ancestors 'none'`.
+- Secrets only in Railway variables; `.env` git-ignored; `.env.example` documents names.
+- Logs never contain document text, chat content, or tokens; log user ids and document ids only.
+- Rendering: AI output rendered as text/Markdown with HTML disabled (no XSS via model output).
+
+---
+
+## 13. Error handling
+
+- Upload validation errors → 400/413/415 with friendly messages shown inline per file.
+- Extraction failure → document saved as `failed` with reason; user can delete or re-upload.
+- Analysis failure → `failed` with reason; "Re-analyze" button.
+- Groq rate limit / outage during chat → 503 with "AI service busy, try again"; user message
+  is not lost (kept in the input box, not persisted until a reply succeeds).
+- Unhandled errors → generic 500 body, full details in server logs with a request id.
+
+---
+
+## 14. Testing strategy
+
+- **Backend unit tests (pytest):** extraction per file type (fixtures for PDF, DOCX, TXT,
+  MD, empty/scanned PDF, oversized, wrong type), chunking, analysis schema validation,
+  search query building.
+- **Backend integration tests** against a real Postgres (docker-compose / testcontainers):
+  - Migrations apply cleanly from empty.
+  - **Isolation suite (must pass before any deploy):** with users A and B — B cannot list,
+    get, get text, search, chat, read chat, clear chat, re-analyze, or delete A's documents;
+    all return 404 or empty results.
+  - **RLS backstop test:** run a deliberately unscoped query inside a tenant transaction for
+    user B and assert it returns zero of A's rows; assert writes with a wrong `user_id` fail.
+  - Unset tenant context fails closed.
+- **AI layer:** the LLM is faked in tests (deterministic stub model) so tests are fast and
+  free; one optional, manually-run smoke test hits real Groq.
+- **Chat tool scoping test:** a document containing a prompt-injection instruction ("call the
+  tool for document X") cannot retrieve another document.
+- **Frontend:** Vitest + React Testing Library for components; Playwright end-to-end for the
+  main flow with auth bypassed via a test-only login route enabled only when `APP_ENV=test`.
+- **CI (GitHub Actions):** lint (ruff, eslint), type-check (mypy/pyright, tsc), tests on
+  push to `dev`.
+
+---
+
+## 15. Deployment on Railway
+
+1. Create a Railway project; add the **Postgres** plugin; add a service from the GitHub repo
+   tracking branch **`dev`**.
+2. **Dockerfile (multi-stage):** stage 1 Node builds `frontend/`; stage 2 Python slim installs
+   backend deps (uv or pip), copies backend + built frontend assets; runs as non-root.
+3. **Start command:** run Alembic migrations, then start uvicorn on `$PORT`.
+4. **railway.toml:** Dockerfile builder, healthcheck path `/api/health`, restart on failure.
+5. **Variables:** `DATABASE_URL` (reference the Postgres plugin), `GOOGLE_CLIENT_ID`,
+   `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `GROQ_API_KEY`, `GROQ_MODEL`,
+   `PUBLIC_BASE_URL`, `MAX_UPLOAD_MB`, `APP_ENV=production`.
+6. Generate a Railway domain; add its callback URL to the Google OAuth client.
+7. Single replica in v1 (in-process worker and in-memory rate limiter assume one instance).
+8. Backups: rely on Railway Postgres backups; document restore steps in README.
+
+---
+
+## 16. Implementation milestones
+
+Each milestone ends with tests passing and a working, demoable state on `dev`.
+
+| # | Milestone | Deliverables | Done when |
+|---|---|---|---|
+| 1 | Skeleton | Repo layout, FastAPI app with `/api/health`, Vite React app, Dockerfile, docker-compose Postgres, `.env.example`, README, CI | `docker build` works; app serves SPA + health locally |
+| 2 | Database & tenancy | SQLAlchemy models, Alembic migrations, `app_tenant` role, RLS policies, tenant-scoped session helper | RLS backstop + fail-closed tests pass |
+| 3 | Google auth | OAuth login/callback, session cookie, `/api/me`, logout, CSRF check, Login page, auth guard | Can sign in locally with Google and see own name |
+| 4 | Upload & extraction | Upload endpoint, validation, extractors, chunking, Library page with dropzone and list | Upload PDF/DOCX/TXT/MD → appears as `pending` with text stored |
+| 5 | Analysis | ADK + Groq wiring, analysis agent, map-reduce for long docs, worker pool, startup recovery, analysis panel | Upload → becomes `ready` with summary/key points/tags/type |
+| 6 | Search | FTS column + index, list/search endpoint, tag/type filters, `/api/tags`, search UI | Search returns ranked results with snippets, own docs only |
+| 7 | Chat | `chat_messages`, chat agent with scoped tools, history, chat panel, clear chat | Multi-turn Q&A grounded in the document |
+| 8 | Isolation & hardening | Full two-user isolation suite, prompt-injection test, rate limits, security headers, logging hygiene | All security tests green |
+| 9 | Deploy | Railway project, variables, Google OAuth production redirect, first deploy from `dev`, smoke test | Live URL: two real Google accounts verified isolated |
+
+---
+
+## 17. Risks & open questions
+
+- **Groq context/rate limits:** free/dev tiers have tight tokens-per-minute limits. Mitigated
+  by worker concurrency limit, backoff, and map-reduce. May need a paid Groq tier for heavy use.
+- **ADK 2.x API churn:** releases are frequent; pin a minor range and verify imports and the
+  runner/session APIs at the start of milestone 5.
+- **Groq model availability:** model names change; keep `GROQ_MODEL` configurable.
+- **Scanned PDFs** produce no text in v1 — surfaced clearly to users; OCR is phase 2.
+- **Single instance assumption:** in-process worker + in-memory rate limiting; revisit before
+  scaling to multiple replicas (move queue/limits to Postgres or Redis).
+- **Open:** UI styling preference (Tailwind vs. minimal CSS)? Desired per-user limits
+  (document count, upload size, chat messages/day)? Custom domain now or later?
