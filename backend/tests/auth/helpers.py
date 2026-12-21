@@ -76,6 +76,8 @@ def auth_settings(tmp_path: Path, database_url: str | None, **overrides: Any) ->
         "google_client_secret": "test-secret",
         "session_secret": SESSION_SECRET,
         "public_base_url": "http://localhost:8000",
+        # Never a real model in tests, even when GROQ_API_KEY is set in the shell.
+        "groq_api_key": None,
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)  # type: ignore[call-arg]

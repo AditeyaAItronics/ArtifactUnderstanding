@@ -6,13 +6,14 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, Request, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.analysis.worker import AnalysisWorker
 from app.auth.deps import CurrentUserDep
 from app.config import Settings
 from app.db.tenant import tenant_session
 from app.documents import repository
 from app.documents.chunking import chunk_text
 from app.documents.extraction import MIME_TYPES, RejectedFileError, clean_filename, extract
-from app.documents.schemas import DocumentOut, DocumentPage, DocumentText
+from app.documents.schemas import DocumentDetail, DocumentOut, DocumentPage, DocumentText
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/documents")
@@ -74,8 +75,12 @@ async def upload_document(request: Request, user: CurrentUserDep, file: UploadFi
             failure=extracted.failure,
             chunks=chunks,
         )
-        result = DocumentOut.model_validate(document)
+        result = DocumentOut.build(document)
     logger.info("User %s uploaded document %s (%s)", user.id, result.id, result.status)
+    # After commit, so the worker's own transaction can see the document.
+    analysis: AnalysisWorker | None = request.app.state.analysis
+    if analysis is not None and result.status == "pending":
+        analysis.enqueue(user.id, result.id)
     return result
 
 
@@ -87,22 +92,48 @@ async def list_documents(
     page_size: Annotated[int, Query(ge=1, le=50)] = 20,
 ) -> DocumentPage:
     async with tenant_session(database(request), user.id) as session:
-        documents, total = await repository.list_documents(
+        rows, total = await repository.list_documents(
             session, user.id, page=page, page_size=page_size
         )
-        items = [DocumentOut.model_validate(d) for d in documents]
+        items = [DocumentOut.build(document, tags, doc_type) for document, tags, doc_type in rows]
     return DocumentPage(items=items, total=total, page=page, page_size=page_size)
 
 
 @router.get("/{document_id}")
 async def get_document(
     request: Request, user: CurrentUserDep, document_id: uuid.UUID
-) -> DocumentOut:
+) -> DocumentDetail:
     async with tenant_session(database(request), user.id) as session:
-        document = await repository.get_document(session, user.id, document_id)
-        if document is None:
+        found = await repository.get_document_with_analysis(session, user.id, document_id)
+        if found is None:
             raise NOT_FOUND
-        return DocumentOut.model_validate(document)
+        return DocumentDetail.from_models(*found)
+
+
+@router.post("/{document_id}/reanalyze", status_code=202)
+async def reanalyze_document(
+    request: Request, user: CurrentUserDep, document_id: uuid.UUID
+) -> DocumentDetail:
+    sessionmaker = database(request)
+    analysis: AnalysisWorker | None = request.app.state.analysis
+    async with tenant_session(sessionmaker, user.id) as session:
+        if await repository.get_document_with_analysis(session, user.id, document_id) is None:
+            raise NOT_FOUND
+        if analysis is None:
+            raise HTTPException(status_code=503, detail="AI analysis isn't configured.")
+        outcome = await repository.reset_for_analysis(session, user.id, document_id)
+        if outcome == "busy":
+            raise HTTPException(status_code=409, detail="This document is already being analyzed.")
+        if outcome == "no_text":
+            raise HTTPException(status_code=409, detail="This document has no text to analyze.")
+        if outcome == "not_found":
+            raise NOT_FOUND
+        found = await repository.get_document_with_analysis(session, user.id, document_id)
+        assert found is not None
+        result = DocumentDetail.from_models(*found)
+    analysis.enqueue(user.id, document_id)
+    logger.info("User %s asked to re-analyze document %s", user.id, document_id)
+    return result
 
 
 @router.get("/{document_id}/text")

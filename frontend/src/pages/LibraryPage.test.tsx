@@ -1,41 +1,19 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { DocumentSummary } from '../api/client'
+import { MemoryRouter } from 'react-router'
+import { doc, json, mockFetch, page } from '../test/api'
 import { LibraryPage, POLL_INTERVAL_MS } from './LibraryPage'
-
-function doc(overrides: Partial<DocumentSummary>): DocumentSummary {
-  return {
-    id: crypto.randomUUID(),
-    filename: 'contract.pdf',
-    mime_type: 'application/pdf',
-    size_bytes: 2048,
-    char_count: 500,
-    status: 'ready',
-    error: null,
-    created_at: '2026-12-21T10:00:00Z',
-    ...overrides,
-  }
-}
-
-function json(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  })
-}
-
-function page(items: DocumentSummary[]) {
-  return json(200, { items, total: items.length, page: 1, page_size: 50 })
-}
-
-function mockFetch(handler: (url: string, init?: RequestInit) => Response) {
-  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => handler(url, init))
-  vi.stubGlobal('fetch', fetchMock)
-  return fetchMock
-}
 
 function pick(...files: File[]) {
   fireEvent.change(screen.getByTestId('file-input'), { target: { files } })
+}
+
+function renderPage() {
+  return render(
+    <MemoryRouter>
+      <LibraryPage />
+    </MemoryRouter>,
+  )
 }
 
 afterEach(() => {
@@ -48,7 +26,7 @@ describe('LibraryPage', () => {
   it('invites the first upload when the library is empty', async () => {
     mockFetch(() => page([]))
 
-    render(<LibraryPage />)
+    renderPage()
 
     expect(await screen.findByText('Upload your first document')).toBeTruthy()
   })
@@ -66,7 +44,7 @@ describe('LibraryPage', () => {
       ]),
     )
 
-    render(<LibraryPage />)
+    renderPage()
 
     const list = await screen.findByRole('list', { name: 'Documents' })
     expect(within(list).getByText('Ready')).toBeTruthy()
@@ -75,13 +53,26 @@ describe('LibraryPage', () => {
     expect(within(list).getByText("No selectable text. Scanned PDFs aren't supported yet.")).toBeTruthy()
   })
 
+  it('links each document to its page and shows its type and tags', async () => {
+    const contract = doc({ filename: 'contract.pdf', doc_type: 'research paper', tags: ['sla', 'renewal'] })
+    mockFetch(() => page([contract]))
+
+    renderPage()
+
+    const link = await screen.findByRole('link', { name: 'contract.pdf' })
+    expect(link.getAttribute('href')).toBe(`/documents/${contract.id}`)
+    expect(screen.getByText(/Research paper ·/)).toBeTruthy()
+    expect(screen.getByText('sla')).toBeTruthy()
+    expect(screen.getByText('renewal')).toBeTruthy()
+  })
+
   it('uploads a file with the CSRF header and adds it to the list', async () => {
     const fetchMock = mockFetch((_url, init) =>
       init?.method === 'POST'
         ? json(201, doc({ filename: 'notes.md', status: 'pending' }))
         : page([]),
     )
-    render(<LibraryPage />)
+    renderPage()
     await screen.findByText('Upload your first document')
 
     pick(new File(['# Notes'], 'notes.md', { type: 'text/markdown' }))
@@ -96,7 +87,7 @@ describe('LibraryPage', () => {
 
   it('rejects unsupported files without contacting the server', async () => {
     const fetchMock = mockFetch(() => page([]))
-    render(<LibraryPage />)
+    renderPage()
     await screen.findByText('Upload your first document')
 
     pick(new File(['x'], 'photo.png', { type: 'image/png' }))
@@ -113,7 +104,7 @@ describe('LibraryPage', () => {
         ? json(400, { detail: "Password-protected PDFs aren't supported." })
         : page([]),
     )
-    render(<LibraryPage />)
+    renderPage()
     await screen.findByText('Upload your first document')
 
     pick(new File(['%PDF-'], 'locked.pdf', { type: 'application/pdf' }))
@@ -129,7 +120,7 @@ describe('LibraryPage', () => {
       return page([doc({ status: calls === 1 ? 'pending' : 'ready' })])
     })
 
-    render(<LibraryPage />)
+    renderPage()
     await screen.findByText('Waiting')
     await act(async () => {
       await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS)
@@ -145,7 +136,7 @@ describe('LibraryPage', () => {
   it('reports when documents cannot be loaded', async () => {
     mockFetch(() => json(500, { detail: 'boom' }))
 
-    render(<LibraryPage />)
+    renderPage()
 
     expect((await screen.findByRole('alert')).textContent).toBe(
       "Couldn't load your documents. Refresh to try again.",

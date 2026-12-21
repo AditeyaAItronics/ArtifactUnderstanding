@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-20
 - **Branch:** `dev` (the only working branch — no feature branches)
-- **Status:** In progress — milestones 1 (skeleton), 2 (database and tenancy), 3 (Google sign-in) and 4 (upload and extraction) done
+- **Status:** In progress — milestones 1 (skeleton), 2 (database and tenancy), 3 (Google sign-in), 4 (upload and extraction) and 5 (analysis) done
 
 ---
 
@@ -43,7 +43,7 @@ infer the existence of another user's data.**
 | Auth | Google OAuth (authorization-code + PKCE), server-side; our own session cookie |
 | Frontend | React + TypeScript (Vite), served by the backend from the same origin |
 | Backend | Python 3.12, FastAPI, SQLAlchemy 2 (async) + Alembic |
-| AI | Google ADK 2.x (`google-adk>=2.6,<3`) with Groq via ADK's LiteLLM connector (`groq/llama-3.3-70b-versatile` by default, configurable) |
+| AI | Google ADK 2.x (`google-adk>=2.6,<3`) with Groq via ADK's LiteLLM connector (`groq/openai/gpt-oss-120b` by default, configurable; see 9.3) |
 | Database | Railway Postgres; Row-Level Security as a backstop to app-level scoping |
 | File storage | Extracted text only, stored in Postgres |
 | Deployment | Single Railway service built from a multi-stage Dockerfile + Railway Postgres |
@@ -272,7 +272,7 @@ plus startup recovery is sufficient at this scale and keeps Railway to two compo
 ## 9. AI agents (Google ADK 2.x + Groq)
 
 **Model wiring:** ADK `LiteLlm` model wrapper with model string from `GROQ_MODEL`
-(default `groq/llama-3.3-70b-versatile`); `GROQ_API_KEY` from environment. Verify at
+(default `groq/openai/gpt-oss-120b`); `GROQ_API_KEY` from environment. Verify at
 implementation time the exact ADK 2.x import paths and runner API against the installed
 version, and that the chosen Groq model is still offered.
 
@@ -290,6 +290,38 @@ version, and that the chosen Groq model is still offered.
 - Validate the JSON result; on schema failure retry once with a repair instruction; then
   mark `failed` with a readable error. Transient Groq errors (429/5xx) retry with backoff.
 - Write `analyses` row and set `status = ready` in one tenant-scoped transaction.
+
+### 9.3 As built (milestone 5)
+
+- **Model:** `llama-3.3-70b-versatile` is no longer offered by Groq (checked against the
+  models API on 2026-12-21). Default is now `groq/openai/gpt-oss-120b` (131k context).
+  `GROQ_MODEL` stays configurable because Groq retires models.
+- **Text budget:** 24,000 characters per call (about 6k tokens), not the ~60k first planned,
+  so a single call fits Groq's free-tier tokens-per-minute limit. Configurable with
+  `ANALYSIS_TEXT_BUDGET_CHARS`. Map-reduce repeats until the section summaries fit.
+- **No ADK output schema:** the agent is asked for JSON and the result is parsed and
+  normalized in our code (JSON found inside chatter or code fences, tags lowercased and
+  de-duplicated, unknown types become `other`, lists capped), with one repair retry. This
+  works with any Groq model, including ones without JSON mode.
+- **Instruction passed as a function:** ADK fills `{placeholders}` in string instructions
+  from session state, which would break the JSON example in the prompt.
+- **Prompt injection:** document text is wrapped in `<document>` tags, a closing tag inside
+  the text is neutralized, and the instruction says never to follow instructions in it. A
+  live test with "Ignore all previous instructions..." inside a contract was ignored.
+- **Errors:** ADK reports provider errors as events (exception class name in `error_code`);
+  these are mapped to retryable (rate limit, timeout, 5xx) or permanent. Users see one of
+  three fixed messages; provider details go to logs only, by exception type.
+- **Worker:** `asyncio` queue, 2 tasks. Claim (`SELECT ... FOR UPDATE`, attempts+1) and save
+  are separate tenant transactions with the model call between them, so no transaction
+  stays open for minutes. Save is skipped if the document was deleted meanwhile. Duplicate
+  queue entries are ignored. Startup recovery uses the owner role to find unfinished
+  documents across users; each job then runs as its owner.
+- **Re-analyze** drops the old analysis and resets attempts. Refused (409) while in
+  progress or when the upload had no text; 503 when no key is set.
+- **List responses** no longer load document text; they carry `tags` and `doc_type` from
+  the analysis.
+- **Known limits:** in-process queue means one replica only; a restart mid-analysis
+  re-runs that document (counted against its 3 tries).
 
 ### 9.2 Chat agent
 

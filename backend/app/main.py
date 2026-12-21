@@ -6,6 +6,8 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import health
+from app.analysis.llm import AdkGenerator, TextGenerator
+from app.analysis.worker import AnalysisWorker
 from app.auth import routes as auth_routes
 from app.auth.google import GoogleOAuthClient
 from app.auth.session import SessionCodec
@@ -46,8 +48,33 @@ def build_auth(
     )
 
 
+def build_analysis(
+    settings: Settings,
+    sessionmaker: async_sessionmaker[AsyncSession] | None,
+    generator: TextGenerator | None,
+) -> AnalysisWorker | None:
+    if sessionmaker is None:
+        return None
+    if generator is None:
+        if settings.groq_api_key is None or not settings.groq_api_key.get_secret_value():
+            logger.warning("AI analysis disabled: set GROQ_API_KEY")
+            return None
+        generator = AdkGenerator(
+            settings.groq_model, api_key=settings.groq_api_key.get_secret_value()
+        )
+    return AnalysisWorker(
+        sessionmaker,
+        generator,
+        concurrency=settings.analysis_concurrency,
+        text_budget=settings.analysis_text_budget_chars,
+        max_attempts=settings.analysis_max_attempts,
+    )
+
+
 def create_app(
-    settings: Settings | None = None, google: GoogleOAuthClient | None = None
+    settings: Settings | None = None,
+    google: GoogleOAuthClient | None = None,
+    generator: TextGenerator | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     engine = create_engine(settings)
@@ -56,11 +83,24 @@ def create_app(
         async_sessionmaker(engine, expire_on_commit=False) if engine is not None else None
     )
 
+    analysis = build_analysis(settings, sessionmaker, generator)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        yield
-        if engine is not None:
-            await engine.dispose()
+        if analysis is not None:
+            await analysis.start()
+            try:
+                await analysis.recover()
+            except Exception:
+                # A database hiccup at boot must not stop the app; recovery runs next start.
+                logger.exception("Could not queue unfinished documents for analysis")
+        try:
+            yield
+        finally:
+            if analysis is not None:
+                await analysis.stop()
+            if engine is not None:
+                await engine.dispose()
 
     app = FastAPI(
         title="ArtifactUnderstanding",
@@ -73,6 +113,7 @@ def create_app(
     app.state.engine = engine
     app.state.sessionmaker = sessionmaker
     app.state.auth = build_auth(settings, sessionmaker, google)
+    app.state.analysis = analysis
 
     app.middleware("http")(require_csrf_header)
     app.include_router(health.router, prefix="/api")

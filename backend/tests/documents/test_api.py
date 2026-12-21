@@ -4,7 +4,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from tests.auth.helpers import FakeGoogle
-from tests.documents.conftest import (
+from tests.documents.helpers import (
     CSRF,
     ClientFactory,
     Users,
@@ -38,6 +38,8 @@ def test_upload_pdf_stores_text_and_chunks(users: Users, migrated_database_url: 
         "status",
         "error",
         "created_at",
+        "tags",
+        "doc_type",
     }
     chunks = count_rows(
         migrated_database_url,
@@ -182,7 +184,7 @@ def test_get_and_text(users: Users) -> None:
         text = client.get(f"/api/documents/{created['id']}/text")
 
     assert detail.status_code == 200
-    assert detail.json() == created
+    assert detail.json() == {**created, "analysis": None}
     assert text.json() == {"id": created["id"], "text": "# Roadmap\n\nHire two engineers"}
 
 

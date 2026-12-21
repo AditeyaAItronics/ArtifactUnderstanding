@@ -110,7 +110,7 @@ describe('authentication', () => {
   it('shows a not-found page for unknown routes', async () => {
     mockApi({ 'GET /api/me': () => json(200, PRIYA) })
 
-    renderAt('/documents/does-not-exist')
+    renderAt('/no-such-page')
 
     expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeTruthy()
   })

@@ -6,7 +6,7 @@ import uuid
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from tests.auth.helpers import FakeGoogle
-from tests.documents.conftest import CSRF, ClientFactory, Users, count_rows, upload
+from tests.documents.helpers import CSRF, ClientFactory, Users, count_rows, upload
 
 
 def test_other_users_documents_are_invisible(users: Users, migrated_database_url: str) -> None:

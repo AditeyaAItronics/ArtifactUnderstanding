@@ -22,9 +22,11 @@ Design and milestones: [docs/plans/2026-12-20-artifact-understanding-plan.md](do
   cookie, `/api/me`, logout, CSRF header check, login page and signed-in app shell.
 - Milestone 4 (upload and extraction): PDF, Word, text and Markdown uploads, type and size
   checks, text extraction, chunking, library page with drag-and-drop and status polling.
-  Documents wait in `pending` until analysis arrives in milestone 5.
+- Milestone 5 (analysis): each upload gets a summary, key points, tags and a document type
+  from a Google ADK agent on Groq, in a background worker. Long documents are summarized in
+  sections first. Document page with the analysis, re-analyze, extracted text and delete.
 
-Analysis, search and chat come in later milestones.
+Search and chat come in later milestones.
 
 ## Google sign-in setup
 
@@ -114,14 +116,31 @@ cd backend; uv run alembic revision --autogenerate -m "describe the change"
 Review the generated file, and add RLS policy and `app_tenant` grants for any new user-owned
 table (see the initial migration).
 
+## AI analysis
+
+Analysis runs in the app process: a queue with `ANALYSIS_CONCURRENCY` workers (default 2)
+calls a Google ADK agent backed by Groq through ADK's LiteLLM connector. Set
+`GROQ_API_KEY` to turn it on. Each document goes `pending`, `analyzing`, then `ready` or
+`failed` with a reason the user can read. Rate limits are retried with backoff
+(5 s, 20 s, 60 s). Documents left unfinished by a restart are picked up on the next start,
+at most 3 tries each.
+
+The model is `GROQ_MODEL` (default `groq/openai/gpt-oss-120b`). Groq retires models, so if
+analysis fails with a "model does not exist" error in the logs, pick another from
+`GET https://api.groq.com/openai/v1/models`.
+
+Tests never call Groq: they use a fake model, and the test setup removes `GROQ_*` variables
+from the environment.
+
 ## Deploying to Railway
 
 1. Create a Railway project and add the **PostgreSQL** plugin.
 2. Add a service from this GitHub repo, tracking the **`dev`** branch. Railway picks up
    `railway.toml` and builds the `Dockerfile`.
 3. In the service's variables, set `DATABASE_URL` to reference the Postgres plugin's
-   `DATABASE_URL`, plus `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, and
-   `PUBLIC_BASE_URL` (your Railway https URL). See `backend/.env.example`.
+   `DATABASE_URL`, plus `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`,
+   `PUBLIC_BASE_URL` (your Railway https URL) and `GROQ_API_KEY`. See `backend/.env.example`.
+   Keep the service at **one replica**: the analysis queue lives in the process.
 4. Migrations run automatically: `railway.toml` runs `alembic upgrade head` as the
    pre-deploy command, so a failed migration stops the deploy.
 5. Generate a public domain. Railway's healthcheck waits for `/api/health` to return 200,
@@ -138,7 +157,8 @@ table (see the initial migration).
 | GET | `/api/me` | Current user `{id, email, name, avatar_url}` or `401` |
 | POST | `/api/documents` | Upload one file (multipart field `file`). `201` with the document; `400`/`413`/`415` with a reason; `409` at the per-user limit |
 | GET | `/api/documents?page=&page_size=` | Your documents, newest first (`page_size` up to 50) |
-| GET | `/api/documents/{id}` | One document's metadata |
+| GET | `/api/documents/{id}` | One document with its analysis (`null` until ready) |
+| POST | `/api/documents/{id}/reanalyze` | Analyze again (`202`); `409` while in progress or when the file had no text; `503` without `GROQ_API_KEY` |
 | GET | `/api/documents/{id}/text` | Its extracted text |
 | DELETE | `/api/documents/{id}` | Delete it with its chunks, analysis and chat (`204`) |
 | GET | `/api/docs` | OpenAPI docs (disabled when `APP_ENV=production`) |

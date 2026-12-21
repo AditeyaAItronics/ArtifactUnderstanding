@@ -1,12 +1,21 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
+
+from app.db.models import Analysis, Document
+
+
+class AnalysisOut(BaseModel):
+    summary: str
+    key_points: list[str]
+    tags: list[str]
+    doc_type: str
+    model: str
+    created_at: datetime
 
 
 class DocumentOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     id: uuid.UUID
     filename: str
     mime_type: str
@@ -15,6 +24,51 @@ class DocumentOut(BaseModel):
     status: str
     error: str | None
     created_at: datetime
+    # From the analysis, once there is one.
+    tags: list[str]
+    doc_type: str | None
+
+    @classmethod
+    def build(
+        cls, document: Document, tags: list[str] | None = None, doc_type: str | None = None
+    ) -> "DocumentOut":
+        return cls(
+            id=document.id,
+            filename=document.filename,
+            mime_type=document.mime_type,
+            size_bytes=document.size_bytes,
+            char_count=document.char_count,
+            status=document.status,
+            error=document.error,
+            created_at=document.created_at,
+            tags=tags or [],
+            doc_type=doc_type,
+        )
+
+
+class DocumentDetail(DocumentOut):
+    analysis: AnalysisOut | None
+
+    @classmethod
+    def from_models(cls, document: Document, analysis: Analysis | None) -> "DocumentDetail":
+        base = DocumentOut.build(
+            document,
+            analysis.tags if analysis else None,
+            analysis.doc_type if analysis else None,
+        )
+        return cls(
+            **base.model_dump(),
+            analysis=AnalysisOut(
+                summary=analysis.summary,
+                key_points=analysis.key_points,
+                tags=analysis.tags,
+                doc_type=analysis.doc_type,
+                model=analysis.model,
+                created_at=analysis.created_at,
+            )
+            if analysis
+            else None,
+        )
 
 
 class DocumentPage(BaseModel):

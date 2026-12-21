@@ -32,6 +32,16 @@ class Settings(BaseSettings):
     max_documents_per_user: int = 200
     max_document_chars: int = 1_000_000
 
+    # AI analysis (Google ADK + Groq). Analysis is disabled until GROQ_API_KEY is set;
+    # uploads still work and wait as `pending`, then run on the next start with a key.
+    groq_api_key: SecretStr | None = None
+    groq_model: str = "groq/openai/gpt-oss-120b"
+    analysis_concurrency: int = 2
+    # Characters of text per model call. ~24k chars is ~6k tokens, which fits Groq's
+    # free-tier tokens-per-minute limit; raise it on paid tiers for fewer calls.
+    analysis_text_budget_chars: int = 24_000
+    analysis_max_attempts: int = 3
+
     @property
     def auth_configured(self) -> bool:
         return bool(

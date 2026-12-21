@@ -84,7 +84,21 @@ export type DocumentSummary = {
   status: DocumentStatus
   error: string | null
   created_at: string
+  /** From the analysis; empty until the document is analyzed. */
+  tags: string[]
+  doc_type: string | null
 }
+
+export type Analysis = {
+  summary: string
+  key_points: string[]
+  tags: string[]
+  doc_type: string
+  model: string
+  created_at: string
+}
+
+export type DocumentDetail = DocumentSummary & { analysis: Analysis | null }
 
 export type DocumentPage = {
   items: DocumentSummary[]
@@ -104,6 +118,25 @@ export function uploadDocument(file: File): Promise<DocumentSummary> {
   body.append('file', file)
   // No Content-Type header: the browser sets the multipart boundary.
   return apiFetch<DocumentSummary>('/documents', { method: 'POST', body })
+}
+
+export function getDocument(id: string): Promise<DocumentDetail> {
+  return apiFetch<DocumentDetail>(`/documents/${encodeURIComponent(id)}`)
+}
+
+export async function getDocumentText(id: string): Promise<string> {
+  const body = await apiFetch<{ text: string }>(`/documents/${encodeURIComponent(id)}/text`)
+  return body.text
+}
+
+export function reanalyzeDocument(id: string): Promise<DocumentDetail> {
+  return apiFetch<DocumentDetail>(`/documents/${encodeURIComponent(id)}/reanalyze`, {
+    method: 'POST',
+  })
+}
+
+export function deleteDocument(id: string): Promise<void> {
+  return apiFetch<void>(`/documents/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
 // Mirrors the server's checks so obvious mistakes fail fast; the server stays authoritative.

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
+import { Link } from 'react-router'
 import {
   ACCEPTED_EXTENSIONS,
   ApiError,
@@ -6,26 +7,13 @@ import {
   checkFile,
   listDocuments,
   uploadDocument,
-  type DocumentStatus,
   type DocumentSummary,
 } from '../api/client'
+import { STATUS_LABELS, formatDate, formatDocType, formatSize, isProcessing } from '../documents/format'
 
 export const POLL_INTERVAL_MS = 5000
 
 type Upload = { key: number; name: string; state: 'uploading' | 'error'; message?: string }
-
-const STATUS_LABELS: Record<DocumentStatus, string> = {
-  pending: 'Waiting',
-  analyzing: 'Analyzing…',
-  ready: 'Ready',
-  failed: 'Failed',
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
 
 export function LibraryPage() {
   const [documents, setDocuments] = useState<DocumentSummary[] | null>(null)
@@ -54,7 +42,7 @@ export function LibraryPage() {
   }, [reload])
 
   // Keep polling while any document is still being processed.
-  const processing = documents?.some((d) => d.status === 'pending' || d.status === 'analyzing')
+  const processing = documents?.some((d) => isProcessing(d.status))
   useEffect(() => {
     if (!processing) return
     const timer = setTimeout(() => setReload((n) => n + 1), POLL_INTERVAL_MS)
@@ -151,12 +139,21 @@ export function LibraryPage() {
           {documents.map((document) => (
             <li key={document.id} className="row">
               <span>
-                {document.filename}
+                <Link to={`/documents/${document.id}`}>{document.filename}</Link>
                 <br />
                 <span className="muted small">
-                  {formatSize(document.size_bytes)} ·{' '}
-                  {new Date(document.created_at).toLocaleDateString()}
+                  {document.doc_type && `${formatDocType(document.doc_type)} · `}
+                  {formatSize(document.size_bytes)} · {formatDate(document.created_at)}
                 </span>
+                {document.tags.length > 0 && (
+                  <span className="tags small">
+                    {document.tags.map((tag) => (
+                      <span key={tag} className="tag">
+                        {tag}
+                      </span>
+                    ))}
+                  </span>
+                )}
                 {document.status === 'failed' && document.error && (
                   <>
                     <br />

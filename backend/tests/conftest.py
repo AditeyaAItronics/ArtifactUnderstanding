@@ -24,7 +24,15 @@ from app.config import async_database_url
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 
 # Shared auth fixtures (signing keys, FakeGoogle, signed-in client) for every test package.
-pytest_plugins = ["tests.auth.helpers"]
+pytest_plugins = ["tests.auth.helpers", "tests.documents.helpers"]
+
+
+@pytest.fixture(autouse=True)
+def no_real_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never reach a real AI provider, even when the shell has a key set."""
+    for name in list(os.environ):
+        if name.startswith("GROQ_"):
+            monkeypatch.delenv(name)
 
 
 @pytest.fixture(scope="session")
@@ -71,6 +79,14 @@ def empty_database_url(postgres_server_url: str) -> str:
 
 @pytest.fixture(scope="session")
 def migrated_database_url(postgres_server_url: str) -> str:
+    url = create_database(postgres_server_url)
+    command.upgrade(alembic_config(url), "head")
+    return url
+
+
+@pytest.fixture
+def fresh_migrated_database_url(postgres_server_url: str) -> str:
+    """A migrated database of its own, for tests that look at every row in a table."""
     url = create_database(postgres_server_url)
     command.upgrade(alembic_config(url), "head")
     return url
