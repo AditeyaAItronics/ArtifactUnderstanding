@@ -119,6 +119,7 @@ def create_app(
     app.include_router(health.router, prefix="/api")
     app.include_router(auth_routes.router, prefix="/api")
     app.include_router(document_routes.router, prefix="/api")
+    app.include_router(document_routes.facets_router, prefix="/api")
     # Must be last: catch-all for the single-page app.
     app.include_router(create_spa_router(settings.static_dir))
     return app

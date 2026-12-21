@@ -10,7 +10,6 @@ from sqlalchemy.orm import defer
 
 from app.db.models import Analysis, Document, DocumentChunk
 
-ListedDocument = tuple[Document, list[str] | None, str | None]
 ResetOutcome = Literal["ok", "not_found", "busy", "no_text"]
 
 
@@ -55,23 +54,6 @@ async def create_document(
     await session.flush()
     await session.refresh(document)
     return document
-
-
-async def list_documents(
-    session: AsyncSession, user_id: uuid.UUID, *, page: int, page_size: int
-) -> tuple[list[ListedDocument], int]:
-    """A page of documents with their analysis tags and type. The text itself is not loaded."""
-    total = await count_documents(session, user_id)
-    rows = await session.execute(
-        select(Document, Analysis.tags, Analysis.doc_type)
-        .outerjoin(Analysis, _analysis_of_document())
-        .where(Document.user_id == user_id)
-        .options(defer(Document.text))
-        .order_by(Document.created_at.desc(), Document.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    )
-    return [(document, tags, doc_type) for document, tags, doc_type in rows.tuples()], total
 
 
 async def get_document_with_analysis(

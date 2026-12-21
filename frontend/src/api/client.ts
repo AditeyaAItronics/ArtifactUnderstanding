@@ -87,7 +87,11 @@ export type DocumentSummary = {
   /** From the analysis; empty until the document is analyzed. */
   tags: string[]
   doc_type: string | null
+  /** Search results only: the best-matching passage as plain-text parts. */
+  snippet?: SnippetPart[] | null
 }
+
+export type SnippetPart = { text: string; match: boolean }
 
 export type Analysis = {
   summary: string
@@ -109,8 +113,26 @@ export type DocumentPage = {
 
 export const DOCUMENTS_PAGE_SIZE = 50
 
-export function listDocuments(): Promise<DocumentPage> {
-  return apiFetch<DocumentPage>(`/documents?page_size=${DOCUMENTS_PAGE_SIZE}`)
+export type LibraryQuery = {
+  q?: string
+  tag?: string
+  doc_type?: string
+  sort?: 'newest' | 'relevance'
+}
+
+export function listDocuments(query: LibraryQuery = {}): Promise<DocumentPage> {
+  const params = new URLSearchParams({ page_size: String(DOCUMENTS_PAGE_SIZE) })
+  for (const [key, value] of Object.entries(query)) {
+    if (value) params.set(key, value)
+  }
+  return apiFetch<DocumentPage>(`/documents?${params}`)
+}
+
+export type FacetValue = { value: string; count: number }
+export type Facets = { tags: FacetValue[]; doc_types: FacetValue[] }
+
+export function getFacets(): Promise<Facets> {
+  return apiFetch<Facets>('/facets')
 }
 
 export function uploadDocument(file: File): Promise<DocumentSummary> {

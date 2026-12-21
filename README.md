@@ -26,7 +26,11 @@ Design and milestones: [docs/plans/2026-12-20-artifact-understanding-plan.md](do
   from a Google ADK agent on Groq, in a background worker. Long documents are summarized in
   sections first. Document page with the analysis, re-analyze, extracted text and delete.
 
-Search and chat come in later milestones.
+- Milestone 6 (search): search box on the library with ranked results and highlighted
+  passages, filters by tag and type, and "Best match" or "Newest" order. Search and filters
+  live in the page address, so back/forward and shared links keep them.
+
+Chat comes in a later milestone.
 
 ## Google sign-in setup
 
@@ -156,7 +160,8 @@ from the environment.
 | POST | `/api/auth/logout` | Clears the session (`204`) |
 | GET | `/api/me` | Current user `{id, email, name, avatar_url}` or `401` |
 | POST | `/api/documents` | Upload one file (multipart field `file`). `201` with the document; `400`/`413`/`415` with a reason; `409` at the per-user limit |
-| GET | `/api/documents?page=&page_size=` | Your documents, newest first (`page_size` up to 50) |
+| GET | `/api/documents?q=&tag=&doc_type=&status=&sort=&page=&page_size=` | Your documents, newest first (`page_size` up to 50). With `q` (up to 200 characters): best match first unless `sort=newest`, and each content match carries `snippet`, a list of `{text, match}` parts |
+| GET | `/api/facets` | Your tags and document types with counts, for the filters |
 | GET | `/api/documents/{id}` | One document with its analysis (`null` until ready) |
 | POST | `/api/documents/{id}/reanalyze` | Analyze again (`202`); `409` while in progress or when the file had no text; `503` without `GROQ_API_KEY` |
 | GET | `/api/documents/{id}/text` | Its extracted text |

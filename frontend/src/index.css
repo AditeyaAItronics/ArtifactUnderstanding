@@ -248,3 +248,41 @@ button.danger {
   overflow: auto;
   margin: 0;
 }
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0;
+}
+
+.toolbar input[type='search'] {
+  flex: 1 1 260px;
+}
+
+.toolbar input,
+.toolbar select {
+  font: inherit;
+  padding: 7px 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.snippet {
+  display: block;
+  margin-top: 6px;
+  color: #374151;
+}
+
+mark {
+  background: #fef08a;
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.no-matches {
+  text-align: center;
+  padding: 24px 0;
+}

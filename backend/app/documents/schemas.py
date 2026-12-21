@@ -15,6 +15,11 @@ class AnalysisOut(BaseModel):
     created_at: datetime
 
 
+class SnippetPart(BaseModel):
+    text: str
+    match: bool
+
+
 class DocumentOut(BaseModel):
     id: uuid.UUID
     filename: str
@@ -27,10 +32,16 @@ class DocumentOut(BaseModel):
     # From the analysis, once there is one.
     tags: list[str]
     doc_type: str | None
+    # Search results only: the best-matching passage, as plain text parts.
+    snippet: list[SnippetPart] | None = None
 
     @classmethod
     def build(
-        cls, document: Document, tags: list[str] | None = None, doc_type: str | None = None
+        cls,
+        document: Document,
+        tags: list[str] | None = None,
+        doc_type: str | None = None,
+        snippet: list[tuple[str, bool]] | None = None,
     ) -> "DocumentOut":
         return cls(
             id=document.id,
@@ -43,6 +54,7 @@ class DocumentOut(BaseModel):
             created_at=document.created_at,
             tags=tags or [],
             doc_type=doc_type,
+            snippet=[SnippetPart(text=t, match=m) for t, m in snippet] if snippet else None,
         )
 
 
@@ -76,6 +88,16 @@ class DocumentPage(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class FacetValue(BaseModel):
+    value: str
+    count: int
+
+
+class Facets(BaseModel):
+    tags: list[FacetValue]
+    doc_types: list[FacetValue]
 
 
 class DocumentText(BaseModel):

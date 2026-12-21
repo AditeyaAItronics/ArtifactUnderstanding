@@ -1,4 +1,5 @@
 import asyncio
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -54,11 +55,14 @@ class Users:
         self.fake_google = fake_google
         self.key = key
         self.sessions: dict[str, str] = {}
+        # Unique per instance: id(self) can repeat once an earlier instance is freed,
+        # which would sign a later test into an earlier test's account.
+        self.namespace = uuid.uuid4().hex
 
     def sign_in(self, name: str) -> None:
         self.client.cookies.clear()
         response = sign_in(
-            self.client, self.fake_google, self.key, sub=f"sub-{name}-{id(self)}", name=name
+            self.client, self.fake_google, self.key, sub=f"sub-{name}-{self.namespace}", name=name
         )
         assert response.headers["location"] == "/"
         self.sessions[name] = self.client.cookies["session"]

@@ -10,13 +10,21 @@ from app.analysis.worker import AnalysisWorker
 from app.auth.deps import CurrentUserDep
 from app.config import Settings
 from app.db.tenant import tenant_session
-from app.documents import repository
+from app.documents import repository, search
 from app.documents.chunking import chunk_text
 from app.documents.extraction import MIME_TYPES, RejectedFileError, clean_filename, extract
-from app.documents.schemas import DocumentDetail, DocumentOut, DocumentPage, DocumentText
+from app.documents.schemas import (
+    DocumentDetail,
+    DocumentOut,
+    DocumentPage,
+    DocumentText,
+    Facets,
+    FacetValue,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/documents")
+facets_router = APIRouter()
 
 EXTRACTION_TIMEOUT_SECONDS = 60
 NOT_FOUND = HTTPException(status_code=404, detail="Document not found")
@@ -88,15 +96,33 @@ async def upload_document(request: Request, user: CurrentUserDep, file: UploadFi
 async def list_documents(
     request: Request,
     user: CurrentUserDep,
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    tag: Annotated[str | None, Query(max_length=40)] = None,
+    doc_type: Annotated[str | None, Query(max_length=40)] = None,
+    status: search.Status | None = None,
+    sort: search.Sort | None = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=50)] = 20,
 ) -> DocumentPage:
+    """Newest first; with `q`, best match first (unless sort=newest), with snippets."""
+    filters = search.Filters(q=q, tag=tag, doc_type=doc_type, status=status, sort=sort)
     async with tenant_session(database(request), user.id) as session:
-        rows, total = await repository.list_documents(
-            session, user.id, page=page, page_size=page_size
+        hits, total = await search.search_documents(
+            session, user.id, filters, page=page, page_size=page_size
         )
-        items = [DocumentOut.build(document, tags, doc_type) for document, tags, doc_type in rows]
+        items = [DocumentOut.build(h.document, h.tags, h.doc_type, h.snippet) for h in hits]
     return DocumentPage(items=items, total=total, page=page, page_size=page_size)
+
+
+@facets_router.get("/facets")
+async def get_facets(request: Request, user: CurrentUserDep) -> Facets:
+    """The user's tags and document types with counts, for the library filters."""
+    async with tenant_session(database(request), user.id) as session:
+        tags, doc_types = await search.facets(session, user.id)
+    return Facets(
+        tags=[FacetValue(value=v, count=c) for v, c in tags],
+        doc_types=[FacetValue(value=v, count=c) for v, c in doc_types],
+    )
 
 
 @router.get("/{document_id}")

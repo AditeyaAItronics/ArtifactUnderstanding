@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-20
 - **Branch:** `dev` (the only working branch — no feature branches)
-- **Status:** In progress — milestones 1 (skeleton), 2 (database and tenancy), 3 (Google sign-in), 4 (upload and extraction) and 5 (analysis) done
+- **Status:** In progress — milestones 1 (skeleton), 2 (database and tenancy), 3 (Google sign-in), 4 (upload and extraction), 5 (analysis) and 6 (search) done
 
 ---
 
@@ -353,6 +353,25 @@ version, and that the chosen Groq model is still offered.
 - Ranking with `ts_rank_cd`; snippets via `ts_headline` (limited fragment length).
 - Always scoped by RLS + explicit `user_id` filter. Pagination by page/page_size.
 - Empty `q` → list newest first with filters applied.
+
+**As built (milestone 6):**
+- Search lives in `GET /documents` (`q`, `tag`, `doc_type`, `status`, `sort`). Score =
+  best chunk's `ts_rank_cd` + filename `ts_rank_cd` (weight A) + a small bonus when the
+  filename contains the query as plain text. The substring match makes partial names work
+  ("q4-rep"), which full-text search alone does not.
+- Snippets: `ts_headline` on the best chunk, computed only for the rows on the page, with
+  control characters as highlight markers (they can't occur in stored text). The API
+  returns `{text, match}` parts and the frontend renders `<mark>` from them, so no HTML
+  from document content ever reaches the page.
+- `GET /facets` replaces the planned `GET /tags`: tags and document types with counts in
+  one call.
+- Queries made only of stop words, or of punctuation, return no results rather than an
+  error. `q` is capped at 200 characters, tags and types at 40.
+- Search and filters are kept in the page address (`?q=&tag=&type=&sort=`).
+- Isolation: with the app-level `user_id` filters removed, RLS alone still kept the
+  isolation tests green; with RLS also off, they failed.
+- Not done: prefix matching inside words ("contr" finds `contract.pdf` only by filename),
+  and `recent_chat` sort, which comes with chat in milestone 7.
 
 ---
 

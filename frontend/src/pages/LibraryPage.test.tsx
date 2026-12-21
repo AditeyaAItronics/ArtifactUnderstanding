@@ -1,16 +1,31 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
+import type { Facets } from '../api/client'
 import { doc, json, mockFetch, page } from '../test/api'
-import { LibraryPage, POLL_INTERVAL_MS } from './LibraryPage'
+import { LibraryPage, POLL_INTERVAL_MS, SEARCH_DELAY_MS } from './LibraryPage'
 
 function pick(...files: File[]) {
   fireEvent.change(screen.getByTestId('file-input'), { target: { files } })
 }
 
-function renderPage() {
+const NO_FACETS: Facets = { tags: [], doc_types: [] }
+
+/** Like mockFetch, but answers /api/facets itself; `handler` sees every other request. */
+function serveLibrary(handler: (url: string, init?: RequestInit) => Response, facets = NO_FACETS) {
+  return mockFetch((url, init) => (url.startsWith('/api/facets') ? json(200, facets) : handler(url, init)))
+}
+
+function listCalls(fetchMock: ReturnType<typeof mockFetch>): URLSearchParams[] {
+  return fetchMock.mock.calls
+    .map(([url]) => String(url))
+    .filter((url) => url.startsWith('/api/documents?'))
+    .map((url) => new URLSearchParams(url.split('?')[1]))
+}
+
+function renderPage(path = '/') {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[path]}>
       <LibraryPage />
     </MemoryRouter>,
   )
@@ -24,7 +39,7 @@ afterEach(() => {
 
 describe('LibraryPage', () => {
   it('invites the first upload when the library is empty', async () => {
-    mockFetch(() => page([]))
+    serveLibrary(() => page([]))
 
     renderPage()
 
@@ -32,7 +47,7 @@ describe('LibraryPage', () => {
   })
 
   it('lists documents with status labels and failure reasons', async () => {
-    mockFetch(() =>
+    serveLibrary(() =>
       page([
         doc({ filename: 'contract.pdf', status: 'ready' }),
         doc({ filename: 'handbook.docx', status: 'pending' }),
@@ -55,7 +70,7 @@ describe('LibraryPage', () => {
 
   it('links each document to its page and shows its type and tags', async () => {
     const contract = doc({ filename: 'contract.pdf', doc_type: 'research paper', tags: ['sla', 'renewal'] })
-    mockFetch(() => page([contract]))
+    serveLibrary(() => page([contract]))
 
     renderPage()
 
@@ -67,7 +82,7 @@ describe('LibraryPage', () => {
   })
 
   it('uploads a file with the CSRF header and adds it to the list', async () => {
-    const fetchMock = mockFetch((_url, init) =>
+    const fetchMock = serveLibrary((_url, init) =>
       init?.method === 'POST'
         ? json(201, doc({ filename: 'notes.md', status: 'pending' }))
         : page([]),
@@ -86,7 +101,7 @@ describe('LibraryPage', () => {
   })
 
   it('rejects unsupported files without contacting the server', async () => {
-    const fetchMock = mockFetch(() => page([]))
+    const fetchMock = serveLibrary(() => page([]))
     renderPage()
     await screen.findByText('Upload your first document')
 
@@ -99,7 +114,7 @@ describe('LibraryPage', () => {
   })
 
   it("shows the server's reason when an upload is refused", async () => {
-    mockFetch((_url, init) =>
+    serveLibrary((_url, init) =>
       init?.method === 'POST'
         ? json(400, { detail: "Password-protected PDFs aren't supported." })
         : page([]),
@@ -115,7 +130,7 @@ describe('LibraryPage', () => {
   it('polls while documents are processing and stops when they settle', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     let calls = 0
-    mockFetch(() => {
+    serveLibrary(() => {
       calls += 1
       return page([doc({ status: calls === 1 ? 'pending' : 'ready' })])
     })
@@ -134,12 +149,92 @@ describe('LibraryPage', () => {
   })
 
   it('reports when documents cannot be loaded', async () => {
-    mockFetch(() => json(500, { detail: 'boom' }))
+    serveLibrary(() => json(500, { detail: 'boom' }))
 
     renderPage()
 
     expect((await screen.findByRole('alert')).textContent).toBe(
       "Couldn't load your documents. Refresh to try again.",
     )
+  })
+
+  it('searches as you type and highlights the matching passage', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const hit = doc({
+      filename: 'contract.pdf',
+      snippet: [
+        { text: 'Master agreement. ', match: false },
+        { text: 'Uptime', match: true },
+        { text: ' commitment <b>99.9%</b>', match: false },
+      ],
+    })
+    const fetchMock = serveLibrary((url) => (url.includes('q=') ? page([hit]) : page([doc({ filename: 'other.pdf' })])))
+
+    renderPage()
+    await screen.findByText('other.pdf')
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search your documents' }), {
+      target: { value: 'uptime' },
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SEARCH_DELAY_MS)
+    })
+
+    expect(await screen.findByText('contract.pdf')).toBeTruthy()
+    const mark = screen.getByText('Uptime')
+    expect(mark.tagName).toBe('MARK')
+    // Snippet text is shown as text, never parsed as HTML.
+    expect(screen.getByText(/commitment <b>99.9%<\/b>/)).toBeTruthy()
+    expect(listCalls(fetchMock).at(-1)?.get('q')).toBe('uptime')
+  })
+
+  it('filters by tag and type from the facets', async () => {
+    const facets: Facets = {
+      tags: [{ value: 'contract', count: 2 }],
+      doc_types: [{ value: 'research paper', count: 1 }],
+    }
+    const fetchMock = serveLibrary(() => page([doc()]), facets)
+
+    renderPage()
+    const tagFilter = await screen.findByRole('combobox', { name: 'Tag' })
+    await screen.findByRole('option', { name: 'contract (2)' })
+    fireEvent.change(tagFilter, { target: { value: 'contract' } })
+    fireEvent.change(screen.getByRole('combobox', { name: 'Type' }), {
+      target: { value: 'research paper' },
+    })
+
+    await vi.waitFor(() => {
+      const last = listCalls(fetchMock).at(-1)
+      expect(last?.get('tag')).toBe('contract')
+      expect(last?.get('doc_type')).toBe('research paper')
+    })
+    expect(screen.getByRole('option', { name: 'Research paper (1)' })).toBeTruthy()
+  })
+
+  it('reads the search from the address and offers to clear an empty result', async () => {
+    const fetchMock = serveLibrary((url) => (url.includes('q=') ? page([]) : page([doc({ filename: 'all.pdf' })])))
+
+    renderPage('/?q=nothing&tag=sla')
+
+    expect(await screen.findByText(/No documents match/)).toBeTruthy()
+    expect((screen.getByRole('searchbox', { name: 'Search your documents' }) as HTMLInputElement).value).toBe('nothing')
+    expect(listCalls(fetchMock)[0].get('tag')).toBe('sla')
+    expect(screen.queryByText('Upload your first document')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search and filters' }))
+    expect(await screen.findByText('all.pdf')).toBeTruthy()
+  })
+
+  it('offers newest-first ordering only while searching', async () => {
+    const fetchMock = serveLibrary(() => page([doc()]))
+
+    renderPage('/?q=uptime')
+    const sort = await screen.findByRole('combobox', { name: 'Order' })
+    fireEvent.change(sort, { target: { value: 'newest' } })
+
+    await vi.waitFor(() => expect(listCalls(fetchMock).at(-1)?.get('sort')).toBe('newest'))
+    cleanup()
+    renderPage('/')
+    await screen.findByRole('list', { name: 'Documents' })
+    expect(screen.queryByRole('combobox', { name: 'Order' })).toBeNull()
   })
 })

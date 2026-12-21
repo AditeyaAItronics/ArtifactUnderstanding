@@ -40,6 +40,7 @@ def test_upload_pdf_stores_text_and_chunks(users: Users, migrated_database_url: 
         "created_at",
         "tags",
         "doc_type",
+        "snippet",
     }
     chunks = count_rows(
         migrated_database_url,
