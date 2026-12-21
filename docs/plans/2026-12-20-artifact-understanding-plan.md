@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-20
 - **Branch:** `dev` (the only working branch — no feature branches)
-- **Status:** Draft for review — no code written yet
+- **Status:** In progress — milestones 1 (skeleton) and 2 (database and tenancy) done
 
 ---
 
@@ -118,10 +118,14 @@ All primary keys are UUIDs. All timestamps are `timestamptz`.
 | Table | Columns | Notes |
 |---|---|---|
 | `users` | `id`, `google_sub` (unique), `email`, `name`, `avatar_url`, `created_at`, `last_login_at` | The tenant. Not RLS-filtered for login lookup; only touched by the auth module. |
-| `documents` | `id`, `user_id` → users (cascade), `filename`, `mime_type`, `size_bytes`, `char_count`, `text`, `search_vector` (tsvector, generated from filename + text, GIN index), `status` (`pending` / `analyzing` / `ready` / `failed`), `error`, `attempts`, `created_at`, `updated_at` | Index on `(user_id, created_at desc)`. |
+| `documents` | `id`, `user_id` → users (cascade), `filename`, `mime_type`, `size_bytes`, `char_count`, `text`, `search_vector` (tsvector generated from filename only, GIN index; content is searched through `document_chunks`), `status` (`pending` / `analyzing` / `ready` / `failed`), `error`, `attempts`, `created_at`, `updated_at` | Index on `(user_id, created_at desc)`. |
 | `analyses` | `document_id` (PK, → documents cascade), `user_id`, `summary`, `key_points` (jsonb array of strings), `tags` (text[], GIN index), `doc_type`, `model`, `created_at` | `user_id` duplicated so RLS needs no join. |
 | `document_chunks` | `id`, `document_id` (→ documents cascade), `user_id`, `ordinal`, `content`, `search_vector` (tsvector, GIN index) | Paragraph-boundary chunks (~2k chars, small overlap) written at extraction time. Used by map-reduce analysis and the chat agent's in-document search. |
-| `chat_messages` | `id`, `document_id` (→ documents cascade), `user_id`, `role` (`user` / `assistant`), `content`, `created_at` | Index on `(document_id, created_at)`. |
+| `chat_messages` | `id`, `document_id` (→ documents cascade), `user_id`, `role` (`user` / `assistant`), `content`, `created_at` | Indexes on `(document_id, created_at)` (history, per-document counts) and `(user_id, created_at desc)` (recent chats across the library). |
+
+Chat activity for the library (message count, last chat time) is computed from
+`chat_messages` with an aggregate per page of documents, not stored on `documents`, so it can
+never drift out of sync. Revisit with a denormalized column only if it shows up as slow.
 
 ### Change from the earlier sketch: chat history in our own table
 
@@ -137,8 +141,15 @@ RLS-protected tables.
 
 - A migration creates a `NOLOGIN` role `app_tenant` with only `SELECT/INSERT/UPDATE/DELETE`
   on `documents`, `analyses`, `document_chunks`, `chat_messages`.
-- RLS is `ENABLE`d and `FORCE`d on those four tables. Policy on each:
+- RLS is `ENABLE`d (not `FORCE`d) on those four tables. Policy on each:
   `user_id = current_setting('app.user_id')::uuid` for `USING` and `WITH CHECK`.
+  Not forcing is deliberate: the owner login (a superuser on Railway, which bypasses RLS
+  anyway) stays unrestricted for sign-in and the startup recovery job. `app_tenant` is neither
+  owner nor superuser, so RLS always applies to it. *(Changed in milestone 2.)*
+- Child tables (`analyses`, `document_chunks`, `chat_messages`) reference documents through a
+  composite foreign key `(document_id, user_id) → documents(id, user_id)`. Foreign-key checks
+  bypass RLS, so without this a tenant could attach a row to another user's document by id;
+  with it, the child's owner must equal the document's owner. *(Added in milestone 2.)*
 - Railway's `DATABASE_URL` connects as a superuser-like owner, and **superusers bypass RLS**.
   So every tenant-scoped transaction begins with `SET LOCAL ROLE app_tenant` and
   `SET LOCAL app.user_id = '<uuid>'`. `SET LOCAL` resets at transaction end, so pooled
@@ -186,7 +197,8 @@ non-existent) returns **404**, never 403.
 | `GET /health` | No auth. Returns ok + DB reachability. Used by Railway healthcheck. |
 | `GET /auth/google/login`, `GET /auth/google/callback`, `POST /auth/logout`, `GET /me` | See §6. |
 | `POST /documents` | Multipart upload (one file). Validates, extracts, stores, enqueues analysis. Returns document with `status: pending`. |
-| `GET /documents` | List/search. Query params: `q` (full text), `tag`, `doc_type`, `status`, `page`, `page_size` (max 50). Returns items with title, status, tags, doc_type, snippet (when `q`), created_at. |
+| `GET /documents` | List/search. Query params: `q` (full text), `tag`, `doc_type`, `status`, `sort` (`newest` default, `recent_chat`, or `relevance` when `q` is set), `page`, `page_size` (max 50). Returns items with title, status, tags, doc_type, snippet (when `q`), created_at, `chat_message_count`, `last_chat_at` (null if never chatted). `recent_chat` puts documents with chats first, most recent chat first, then the rest newest first. |
+| `GET /chats/recent` | The current user's most recently active document chats (default 5, max 20): document id, filename, `last_chat_at`, `chat_message_count`, and the first ~120 characters of the last user question. Powers the library's "Recent chats" panel. |
 | `GET /documents/{id}` | Document metadata + analysis (if ready) + text preview length info. |
 | `GET /documents/{id}/text` | Full extracted text (for the viewer pane). |
 | `POST /documents/{id}/reanalyze` | Re-run analysis (allowed when `failed` or `ready`). |
@@ -265,8 +277,11 @@ version, and that the chosen Groq model is still offered.
 
 ## 10. Search
 
-- Postgres full-text search: `search_vector` = weighted `filename` (A) + `text` (B);
-  tags filtered via array containment. Query parsed with `websearch_to_tsquery('english', q)`
+- Postgres full-text search in two parts: `documents.search_vector` covers the filename
+  (weight A), and `document_chunks.search_vector` covers content; a document's content rank is
+  its best-matching chunk, which also gives the snippet. One tsvector over a whole document
+  could exceed Postgres's 1 MB tsvector limit for large files, so content is not indexed on
+  `documents` itself. *(Changed in milestone 2.)* Tags filtered via array containment. Query parsed with `websearch_to_tsquery('english', q)`
   so users can type natural queries, quotes, and `-exclusions`.
 - Ranking with `ts_rank_cd`; snippets via `ts_headline` (limited fragment length).
 - Always scoped by RLS + explicit `user_id` filter. Pagination by page/page_size.
@@ -283,7 +298,11 @@ version, and that the chosen Groq model is still offered.
   - **Login** — product blurb + "Sign in with Google" button (full-page navigation to
     `/api/auth/google/login`).
   - **Library** — upload dropzone (drag-and-drop + file picker, shows per-file progress and
-    validation errors), search bar, tag and type filters, document list with status badges.
+    validation errors), search bar, tag and type filters, sort (Newest / Recently chatted),
+    document list with status badges. Each row with a chat shows a chat icon, message count
+    and "Last chat 2 days ago"; clicking that opens the document straight on its chat.
+    A "Recent chats" panel lists the last 5 conversations (document name, start of the last
+    question, when) for one-click return; hidden until the user has chatted at least once.
     Polls documents in `pending`/`analyzing` until they settle.
   - **Document detail** — left: analysis panel (summary, key points, tags, type, re-analyze);
     right: chat panel (history, input, clear chat). Toggle to view extracted text.
@@ -330,11 +349,14 @@ version, and that the chosen Groq model is still offered.
 - **Backend unit tests (pytest):** extraction per file type (fixtures for PDF, DOCX, TXT,
   MD, empty/scanned PDF, oversized, wrong type), chunking, analysis schema validation,
   search query building.
-- **Backend integration tests** against a real Postgres (docker-compose / testcontainers):
+- **Backend integration tests** against a real Postgres: `TEST_DATABASE_URL` when set (CI uses a Postgres service container), otherwise a throwaway local Postgres started by the `pgserver` dev dependency, so no Docker is needed to run tests locally:
   - Migrations apply cleanly from empty.
   - **Isolation suite (must pass before any deploy):** with users A and B — B cannot list,
     get, get text, search, chat, read chat, clear chat, re-analyze, or delete A's documents;
-    all return 404 or empty results.
+    all return 404 or empty results. B's `/chats/recent` and B's `chat_message_count` /
+    `last_chat_at` never reflect A's messages.
+  - **Chat activity:** counts and `last_chat_at` correct after chatting; clearing a chat
+    removes the document from recent chats; `sort=recent_chat` ordering is correct.
   - **RLS backstop test:** run a deliberately unscoped query inside a tenant transaction for
     user B and assert it returns zero of A's rows; assert writes with a wrong `user_id` fail.
   - Unset tenant context fails closed.
@@ -355,7 +377,7 @@ version, and that the chosen Groq model is still offered.
    tracking branch **`dev`**.
 2. **Dockerfile (multi-stage):** stage 1 Node builds `frontend/`; stage 2 Python slim installs
    backend deps (uv or pip), copies backend + built frontend assets; runs as non-root.
-3. **Start command:** run Alembic migrations, then start uvicorn on `$PORT`.
+3. **Migrations:** `railway.toml` runs `alembic upgrade head` as the pre-deploy command, so a failed migration stops the deploy before traffic moves. The start command only runs uvicorn on `$PORT`.
 4. **railway.toml:** Dockerfile builder, healthcheck path `/api/health`, restart on failure.
 5. **Variables:** `DATABASE_URL` (reference the Postgres plugin), `GOOGLE_CLIENT_ID`,
    `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `GROQ_API_KEY`, `GROQ_MODEL`,
@@ -378,7 +400,7 @@ Each milestone ends with tests passing and a working, demoable state on `dev`.
 | 4 | Upload & extraction | Upload endpoint, validation, extractors, chunking, Library page with dropzone and list | Upload PDF/DOCX/TXT/MD → appears as `pending` with text stored |
 | 5 | Analysis | ADK + Groq wiring, analysis agent, map-reduce for long docs, worker pool, startup recovery, analysis panel | Upload → becomes `ready` with summary/key points/tags/type |
 | 6 | Search | FTS column + index, list/search endpoint, tag/type filters, `/api/tags`, search UI | Search returns ranked results with snippets, own docs only |
-| 7 | Chat | `chat_messages`, chat agent with scoped tools, history, chat panel, clear chat | Multi-turn Q&A grounded in the document |
+| 7 | Chat | `chat_messages`, chat agent with scoped tools, history, chat panel, clear chat, chat count + last chat on library rows, "Recently chatted" sort, `/api/chats/recent` + Recent chats panel | Multi-turn Q&A grounded in the document; past chats easy to reopen from the library |
 | 8 | Isolation & hardening | Full two-user isolation suite, prompt-injection test, rate limits, security headers, logging hygiene | All security tests green |
 | 9 | Deploy | Railway project, variables, Google OAuth production redirect, first deploy from `dev`, smoke test | Live URL: two real Google accounts verified isolated |
 

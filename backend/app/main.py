@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app import health
 from app.config import Settings, get_settings
@@ -28,6 +29,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.engine = engine
+    # Request handlers open sessions via app.db.tenant.tenant_session(app.state.sessionmaker, ...)
+    app.state.sessionmaker = (
+        async_sessionmaker(engine, expire_on_commit=False) if engine is not None else None
+    )
 
     app.include_router(health.router, prefix="/api")
     # Must be last: catch-all for the single-page app.

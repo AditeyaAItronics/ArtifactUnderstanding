@@ -15,13 +15,24 @@ Design and milestones: [docs/plans/2026-12-20-artifact-understanding-plan.md](do
 
 ## Status
 
-Milestone 1 (skeleton) — health endpoint, SPA serving, Docker image, CI.
+- Milestone 1 (skeleton): health endpoint, SPA serving, Docker image, CI.
+- Milestone 2 (database and tenancy): SQLAlchemy models, Alembic migrations, restricted
+  `app_tenant` role, Row-Level Security on every user-owned table, tenant-scoped sessions.
+
 Auth, uploads, analysis, search and chat come in later milestones.
+
+## Tenant isolation
+
+Request handlers open database sessions with `tenant_session(sessionmaker, user_id)`
+(`backend/app/db/tenant.py`). Each transaction switches to the `app_tenant` role and sets
+`app.user_id`; Postgres Row-Level Security then returns and accepts only that user's rows,
+even for a query that forgets its own `user_id` filter. Missing context fails closed.
+`system_session` (unrestricted) is reserved for sign-in and the startup recovery job.
 
 ## Layout
 
 ```
-backend/    FastAPI app (app/), tests (tests/), uv project
+backend/    FastAPI app (app/), Alembic migrations (migrations/), tests (tests/), uv project
 frontend/   Vite React TypeScript app
 Dockerfile  multi-stage: builds frontend, then Python runtime serving API + static files
 railway.toml  Railway build/deploy config (healthcheck /api/health)
@@ -37,13 +48,14 @@ docker-compose.yml  local Postgres
 ## Local development
 
 ```powershell
-# 1. Database (optional in milestone 1)
+# 1. Database
 docker compose up -d
 
 # 2. Backend on http://localhost:8000
 cd backend
 copy .env.example .env
 uv sync
+uv run alembic upgrade head
 uv run uvicorn app.main:app --reload --port 8000
 
 # 3. Frontend on http://localhost:5173 (proxies /api to the backend)
@@ -66,7 +78,20 @@ cd backend;  uv run ruff check .; uv run ruff format --check .; uv run mypy; uv 
 cd frontend; npm run lint; npm test; npm run build
 ```
 
+Database tests need no Docker: without `TEST_DATABASE_URL` they start a throwaway local
+Postgres through the `pgserver` dev dependency. CI sets `TEST_DATABASE_URL` to a Postgres
+service container.
+
 CI runs all of these on every push to `dev`, then builds the Docker image and smoke-tests it.
+
+New migration after changing `app/db/models.py`:
+
+```powershell
+cd backend; uv run alembic revision --autogenerate -m "describe the change"
+```
+
+Review the generated file, and add RLS policy and `app_tenant` grants for any new user-owned
+table (see the initial migration).
 
 ## Deploying to Railway
 
@@ -75,7 +100,9 @@ CI runs all of these on every push to `dev`, then builds the Docker image and sm
    `railway.toml` and builds the `Dockerfile`.
 3. In the service's variables, set `DATABASE_URL` to reference the Postgres plugin's
    `DATABASE_URL`. More variables are added in later milestones (see `backend/.env.example`).
-4. Generate a public domain. Railway's healthcheck waits for `/api/health` to return 200,
+4. Migrations run automatically: `railway.toml` runs `alembic upgrade head` as the
+   pre-deploy command, so a failed migration stops the deploy.
+5. Generate a public domain. Railway's healthcheck waits for `/api/health` to return 200,
    which requires the database to be reachable.
 
 ## API
