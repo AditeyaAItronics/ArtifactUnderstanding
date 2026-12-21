@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-20
 - **Branch:** `dev` (the only working branch — no feature branches)
-- **Status:** In progress — milestones 1 (skeleton), 2 (database and tenancy) and 3 (Google sign-in) done
+- **Status:** In progress — milestones 1 (skeleton), 2 (database and tenancy), 3 (Google sign-in) and 4 (upload and extraction) done
 
 ---
 
@@ -247,6 +247,26 @@ Error shape: `{ "error": { "code": "...", "message": "..." } }` with appropriate
 A separate job queue (Redis, Celery) is deliberately not used in v1; the in-process worker
 plus startup recovery is sufficient at this scale and keeps Railway to two components.
 
+
+**As built (milestone 4):**
+- Type check: extension picks the parser, and content must match (`%PDF-` header; a zip
+  containing `word/document.xml`; no NUL bytes in text). A renamed file gets `415`.
+- PDFs encrypted with an open password are rejected; PDFs with only an owner password
+  (restrictions, no open password) are read. Over 2,000 pages is rejected.
+- Word files over 50 MB unpacked or 5,000 zip entries are rejected (zip-bomb guard).
+- Text encoding: UTF-8 or BOM first; then Windows-1252 when the result plainly reads as
+  Western European text; otherwise statistical detection. Detection alone garbled short
+  French text into a Central European code page, which this rule fixes.
+- Files with no usable text (scanned PDFs, empty files) are saved as `failed` with a reason,
+  so they show in the library, rather than being rejected.
+- Text over `MAX_DOCUMENT_CHARS` is rejected, not truncated, so analysis never silently
+  covers only part of a document.
+- Chunks: paragraphs packed to about 2,000 characters, long paragraphs split between words,
+  each chunk prefixed with about 200 characters from the previous one.
+- Extraction runs in a worker thread with a 60-second limit.
+- Known limit: the whole upload is received before the size check; a body far over the
+  limit is still spooled to a temp file first. Railway's own request limits apply in front.
+  Upload rate limiting is deferred to milestone 8 as planned.
 ---
 
 ## 9. AI agents (Google ADK 2.x + Groq)

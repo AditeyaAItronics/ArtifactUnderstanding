@@ -23,6 +23,9 @@ from app.config import async_database_url
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 
+# Shared auth fixtures (signing keys, FakeGoogle, signed-in client) for every test package.
+pytest_plugins = ["tests.auth.helpers"]
+
 
 @pytest.fixture(scope="session")
 def postgres_server_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:

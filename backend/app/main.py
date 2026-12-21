@@ -12,6 +12,7 @@ from app.auth.session import SessionCodec
 from app.auth.state import AuthState, Cookies
 from app.config import Settings, get_settings
 from app.db import create_engine
+from app.documents import routes as document_routes
 from app.security import require_csrf_header
 from app.spa import create_spa_router
 
@@ -76,6 +77,7 @@ def create_app(
     app.middleware("http")(require_csrf_header)
     app.include_router(health.router, prefix="/api")
     app.include_router(auth_routes.router, prefix="/api")
+    app.include_router(document_routes.router, prefix="/api")
     # Must be last: catch-all for the single-page app.
     app.include_router(create_spa_router(settings.static_dir))
     return app

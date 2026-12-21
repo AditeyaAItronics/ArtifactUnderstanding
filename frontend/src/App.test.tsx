@@ -22,7 +22,11 @@ function json(status: number, body: unknown): Response {
 function mockApi(routes: Record<string, Handler>) {
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     const handler = routes[`${init?.method ?? 'GET'} ${url}`]
-    return handler ? handler(init) : json(404, { detail: 'Not found' })
+    if (handler) return handler(init)
+    if (url.startsWith('/api/documents')) {
+      return json(200, { items: [], total: 0, page: 1, page_size: 50 })
+    }
+    return json(404, { detail: 'Not found' })
   })
   vi.stubGlobal('fetch', fetchMock)
   return fetchMock

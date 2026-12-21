@@ -72,3 +72,54 @@ export function logout(): Promise<void> {
 
 /** Full-page navigation: the backend redirects to Google and back. */
 export const GOOGLE_LOGIN_URL = '/api/auth/google/login'
+
+export type DocumentStatus = 'pending' | 'analyzing' | 'ready' | 'failed'
+
+export type DocumentSummary = {
+  id: string
+  filename: string
+  mime_type: string
+  size_bytes: number
+  char_count: number
+  status: DocumentStatus
+  error: string | null
+  created_at: string
+}
+
+export type DocumentPage = {
+  items: DocumentSummary[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export const DOCUMENTS_PAGE_SIZE = 50
+
+export function listDocuments(): Promise<DocumentPage> {
+  return apiFetch<DocumentPage>(`/documents?page_size=${DOCUMENTS_PAGE_SIZE}`)
+}
+
+export function uploadDocument(file: File): Promise<DocumentSummary> {
+  const body = new FormData()
+  body.append('file', file)
+  // No Content-Type header: the browser sets the multipart boundary.
+  return apiFetch<DocumentSummary>('/documents', { method: 'POST', body })
+}
+
+// Mirrors the server's checks so obvious mistakes fail fast; the server stays authoritative.
+export const MAX_UPLOAD_MB = 10
+export const ACCEPTED_EXTENSIONS = ['.pdf', '.docx', '.txt', '.md', '.markdown']
+
+export function checkFile(file: File): string | null {
+  const name = file.name.toLowerCase()
+  if (!ACCEPTED_EXTENSIONS.some((extension) => name.endsWith(extension))) {
+    return 'Only PDF, Word (.docx), text, and Markdown files are supported.'
+  }
+  if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
+    return `Files can be up to ${MAX_UPLOAD_MB} MB.`
+  }
+  if (file.size === 0) {
+    return 'This file is empty.'
+  }
+  return null
+}

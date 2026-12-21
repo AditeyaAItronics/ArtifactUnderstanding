@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     public_base_url: str = "http://localhost:8000"
     session_max_age_days: int = 7
 
+    # Uploads
+    max_upload_mb: int = 10
+    max_documents_per_user: int = 200
+    max_document_chars: int = 1_000_000
+
     @property
     def auth_configured(self) -> bool:
         return bool(

@@ -20,8 +20,11 @@ Design and milestones: [docs/plans/2026-12-20-artifact-understanding-plan.md](do
   `app_tenant` role, Row-Level Security on every user-owned table, tenant-scoped sessions.
 - Milestone 3 (Google sign-in): OAuth authorization-code flow with PKCE, signed session
   cookie, `/api/me`, logout, CSRF header check, login page and signed-in app shell.
+- Milestone 4 (upload and extraction): PDF, Word, text and Markdown uploads, type and size
+  checks, text extraction, chunking, library page with drag-and-drop and status polling.
+  Documents wait in `pending` until analysis arrives in milestone 5.
 
-Uploads, analysis, search and chat come in later milestones.
+Analysis, search and chat come in later milestones.
 
 ## Google sign-in setup
 
@@ -133,6 +136,13 @@ table (see the initial migration).
 | GET | `/api/auth/google/callback` | Google redirects here; sets the session cookie, redirects to `/` |
 | POST | `/api/auth/logout` | Clears the session (`204`) |
 | GET | `/api/me` | Current user `{id, email, name, avatar_url}` or `401` |
+| POST | `/api/documents` | Upload one file (multipart field `file`). `201` with the document; `400`/`413`/`415` with a reason; `409` at the per-user limit |
+| GET | `/api/documents?page=&page_size=` | Your documents, newest first (`page_size` up to 50) |
+| GET | `/api/documents/{id}` | One document's metadata |
+| GET | `/api/documents/{id}/text` | Its extracted text |
+| DELETE | `/api/documents/{id}` | Delete it with its chunks, analysis and chat (`204`) |
 | GET | `/api/docs` | OpenAPI docs (disabled when `APP_ENV=production`) |
+
+Another user's document id returns `404`, exactly like an id that never existed.
 
 All non-GET `/api` requests must send `X-Requested-With: fetch` (CSRF defence), else `403`.

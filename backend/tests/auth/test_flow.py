@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from app.main import create_app
-from tests.auth.conftest import (
+from tests.auth.helpers import (
     CLIENT_ID,
     FakeGoogle,
     auth_settings,

@@ -4,7 +4,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.auth.google import GoogleIdentity, InvalidIdTokenError, verify_id_token
-from tests.auth.conftest import CLIENT_ID, make_id_token
+from tests.auth.helpers import CLIENT_ID, make_id_token
 
 NONCE = "n-123"
 
