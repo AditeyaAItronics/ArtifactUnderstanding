@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-20
 - **Branch:** `dev` (the only working branch — no feature branches)
-- **Status:** In progress — milestones 1 (skeleton) and 2 (database and tenancy) done
+- **Status:** In progress — milestones 1 (skeleton), 2 (database and tenancy) and 3 (Google sign-in) done
 
 ---
 
@@ -185,6 +185,21 @@ authorized redirect URIs `https://<railway-domain>/api/auth/google/callback` and
 non-GET `/api` requests (browsers cannot set it cross-site without CORS preflight, which we
 never allow).
 
+
+**As built (milestone 3):**
+- The login cookie also carries an OIDC `nonce`, checked against the ID token, and is
+  single-use: the callback always deletes it.
+- Cookies use the `__Host-` prefix and `Secure` when `PUBLIC_BASE_URL` is https.
+- Sessions are stateless and signed (itsdangerous, separate salts for session and login
+  cookies); each request also checks the user still exists. Refreshed once a day old.
+  Known limit: a stolen session cookie stays valid until it expires (7 days), because there
+  is no server-side session list. Add a per-user session version if revocation is needed.
+- ID tokens are verified with PyJWT against Google's JWKS (RS256 only, audience, issuer,
+  expiry with 60 s leeway, nonce, `email_verified`).
+- Sign-in is disabled (503) rather than crashing when Google settings or a 32+ character
+  `SESSION_SECRET` are missing.
+- Local development signs in through the Vite dev server (`PUBLIC_BASE_URL=http://localhost:5173`),
+  whose proxy keeps the callback and cookies on one origin.
 ---
 
 ## 7. HTTP API

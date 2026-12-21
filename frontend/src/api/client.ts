@@ -1,5 +1,5 @@
 // Typed client for the backend API. Same origin: cookies go automatically.
-// Every request carries X-Requested-With, which the backend will require on
+// Every request carries X-Requested-With, which the backend requires on
 // mutating requests as CSRF defence (browsers can't add it cross-site without CORS).
 
 export class ApiError extends Error {
@@ -23,6 +23,9 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     credentials: 'same-origin',
   })
 
+  if (response.status === 204) {
+    return undefined as T
+  }
   const body: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     throw new ApiError(response.status, errorMessage(body) ?? response.statusText)
@@ -45,3 +48,27 @@ export type Health = {
 export function getHealth(): Promise<Health> {
   return apiFetch<Health>('/health')
 }
+
+export type User = {
+  id: string
+  email: string
+  name: string
+  avatar_url: string | null
+}
+
+/** The signed-in user, or null when signed out. */
+export async function getMe(): Promise<User | null> {
+  try {
+    return await apiFetch<User>('/me')
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) return null
+    throw error
+  }
+}
+
+export function logout(): Promise<void> {
+  return apiFetch<void>('/auth/logout', { method: 'POST' })
+}
+
+/** Full-page navigation: the backend redirects to Google and back. */
+export const GOOGLE_LOGIN_URL = '/api/auth/google/login'

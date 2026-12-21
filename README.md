@@ -18,8 +18,26 @@ Design and milestones: [docs/plans/2026-12-20-artifact-understanding-plan.md](do
 - Milestone 1 (skeleton): health endpoint, SPA serving, Docker image, CI.
 - Milestone 2 (database and tenancy): SQLAlchemy models, Alembic migrations, restricted
   `app_tenant` role, Row-Level Security on every user-owned table, tenant-scoped sessions.
+- Milestone 3 (Google sign-in): OAuth authorization-code flow with PKCE, signed session
+  cookie, `/api/me`, logout, CSRF header check, login page and signed-in app shell.
 
-Auth, uploads, analysis, search and chat come in later milestones.
+Uploads, analysis, search and chat come in later milestones.
+
+## Google sign-in setup
+
+1. Google Cloud Console, APIs and Services, Credentials, **Create OAuth client ID**,
+   type **Web application** (configure the consent screen first if asked; scopes
+   `openid`, `email`, `profile`).
+2. Authorized redirect URIs, one per place you sign in from:
+   - `http://localhost:5173/api/auth/google/callback` (Vite dev server)
+   - `http://localhost:8000/api/auth/google/callback` (backend serving the built app)
+   - `https://<your-app>.up.railway.app/api/auth/google/callback` (Railway, after first deploy)
+3. Put the client ID and secret, plus a generated `SESSION_SECRET`, in `backend/.env`
+   (see `.env.example`) and in Railway's service variables. Never commit them.
+4. `PUBLIC_BASE_URL` must be the origin you browse from; the redirect URI is built from it.
+
+Until `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `SESSION_SECRET` (32+ characters) are
+all set, sign-in returns 503 and the rest of the app still runs.
 
 ## Tenant isolation
 
@@ -99,7 +117,8 @@ table (see the initial migration).
 2. Add a service from this GitHub repo, tracking the **`dev`** branch. Railway picks up
    `railway.toml` and builds the `Dockerfile`.
 3. In the service's variables, set `DATABASE_URL` to reference the Postgres plugin's
-   `DATABASE_URL`. More variables are added in later milestones (see `backend/.env.example`).
+   `DATABASE_URL`, plus `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, and
+   `PUBLIC_BASE_URL` (your Railway https URL). See `backend/.env.example`.
 4. Migrations run automatically: `railway.toml` runs `alembic upgrade head` as the
    pre-deploy command, so a failed migration stops the deploy.
 5. Generate a public domain. Railway's healthcheck waits for `/api/health` to return 200,
@@ -110,4 +129,10 @@ table (see the initial migration).
 | Method | Path | Description |
 |---|---|---|
 | GET | `/api/health` | `200 {"status":"ok","database":"ok"\|"not_configured"}`, or `503` if the database is unreachable |
+| GET | `/api/auth/google/login` | Starts Google sign-in (redirect) |
+| GET | `/api/auth/google/callback` | Google redirects here; sets the session cookie, redirects to `/` |
+| POST | `/api/auth/logout` | Clears the session (`204`) |
+| GET | `/api/me` | Current user `{id, email, name, avatar_url}` or `401` |
 | GET | `/api/docs` | OpenAPI docs (disabled when `APP_ENV=production`) |
+
+All non-GET `/api` requests must send `X-Requested-With: fetch` (CSRF defence), else `403`.

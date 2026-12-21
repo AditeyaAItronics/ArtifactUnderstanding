@@ -10,6 +10,9 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.36",
     "asyncpg>=0.30",
     "alembic>=1.20.1",
+    "httpx>=0.29.0",
+    "pyjwt[crypto]>=2.15.1",
+    "itsdangerous>=2.2.0",
 ]
 
 [dependency-groups]
@@ -38,6 +41,10 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S", "ASYNC"]
 ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests use fake credentials on purpose.
+"tests/**" = ["S105", "S106"]
 
 [tool.mypy]
 python_version = "3.12"
