@@ -38,20 +38,28 @@ Design and milestones: [docs/plans/2026-12-20-artifact-understanding-plan.md](do
   ids and a generic 500 page, request logs without query strings, and clearer "AI busy"
   messages that tell a daily cap from a per-minute limit.
 
-Deployment comes next.
+- Milestone 9 (deployment): running on Railway in a `dev` environment (US East), with
+  Postgres, Google sign-in and Groq. See "Deploying to Railway" for the exact setup.
 
 ## Google sign-in setup
 
-1. Google Cloud Console, APIs and Services, Credentials, **Create OAuth client ID**,
-   type **Web application** (configure the consent screen first if asked; scopes
-   `openid`, `email`, `profile`).
-2. Authorized redirect URIs, one per place you sign in from:
+1. In Google Cloud, use a **project of its own** for this app. The OAuth consent screen is
+   shared by every client in a project, so reusing a project that already has other OAuth
+   clients means editing something they depend on.
+2. **Google Auth Platform**: set up the consent screen. App name, your email as support and
+   notification contact, audience **External** (a project with no organisation cannot use
+   Internal). It starts in **Testing** mode.
+3. **Audience, Test users**: add every Google account that may sign in (up to 100). In
+   Testing mode anyone else gets "Access blocked". To let anyone sign in, publish the app to
+   Production; the basic scopes (`openid`, `email`, `profile`) need no Google review.
+4. **Clients, Create client**, type **Web application**. Add only **Authorized redirect URIs**
+   (the sign-in runs on the server, so no JavaScript origins), one per place you sign in from:
    - `http://localhost:5173/api/auth/google/callback` (Vite dev server)
    - `http://localhost:8000/api/auth/google/callback` (backend serving the built app)
-   - `https://<your-app>.up.railway.app/api/auth/google/callback` (Railway, after first deploy)
-3. Put the client ID and secret, plus a generated `SESSION_SECRET`, in `backend/.env`
-   (see `.env.example`) and in Railway's service variables. Never commit them.
-4. `PUBLIC_BASE_URL` must be the origin you browse from; the redirect URI is built from it.
+   - `https://<your-app>.up.railway.app/api/auth/google/callback` (Railway)
+5. Google shows the **client secret once**, when the client is created. Copy it straight into
+   `backend/.env` and/or Railway; if you miss it, add a new secret on the client page.
+6. `PUBLIC_BASE_URL` must be the origin you browse from; the redirect URI is built from it.
 
 Until `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `SESSION_SECRET` (32+ characters) are
 all set, sign-in returns 503 and the rest of the app still runs.
@@ -70,7 +78,7 @@ even for a query that forgets its own `user_id` filter. Missing context fails cl
 backend/    FastAPI app (app/), Alembic migrations (migrations/), tests (tests/), uv project
 frontend/   Vite React TypeScript app
 Dockerfile  multi-stage: builds frontend, then Python runtime serving API + static files
-railway.toml  Railway build/deploy config (healthcheck /api/health)
+railway.toml  Reference copy of the Railway build/deploy settings (set the same values in the dashboard, see below)
 docker-compose.yml  local Postgres
 ```
 
@@ -172,17 +180,65 @@ from the environment.
 
 ## Deploying to Railway
 
-1. Create a Railway project and add the **PostgreSQL** plugin.
-2. Add a service from this GitHub repo, tracking the **`dev`** branch. Railway picks up
-   `railway.toml` and builds the `Dockerfile`.
-3. In the service's variables, set `DATABASE_URL` to reference the Postgres plugin's
-   `DATABASE_URL`, plus `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`,
-   `PUBLIC_BASE_URL` (your Railway https URL) and `GROQ_API_KEY`. See `backend/.env.example`.
-   Keep the service at **one replica**: the analysis queue lives in the process.
-4. Migrations run automatically: `railway.toml` runs `alembic upgrade head` as the
-   pre-deploy command, so a failed migration stops the deploy.
-5. Generate a public domain. Railway's healthcheck waits for `/api/health` to return 200,
-   which requires the database to be reachable.
+This is the setup that is running now: one Railway project, one environment named `dev`
+tracking the `dev` branch, a web service and a Postgres database, both in US East
+(Virginia). Order matters, because Google needs the Railway address and the app needs
+Google's client.
+
+**Important:** Railway's service settings page states that, since 2026-08-28, services that
+never used a config file cannot adopt one. So the build and deploy settings below are made in
+the dashboard rather than relying on `railway.toml`, which is kept as a record of the intended
+values (it was not verified whether Railway also reads it). Without the pre-deploy migration
+the app starts with an empty database and every request fails.
+
+1. **Project and database.** Create a Railway project, rename its environment to `dev`, and
+   add **PostgreSQL**. Railway picks a default region (it chose EU West here). Open the
+   service's *Settings, Regions & Replicas*, choose **US East (Virginia)**, and deploy before
+   the database holds anything, because moving a volume later causes downtime.
+2. **GitHub access.** Install Railway's GitHub App on the account that owns the repo, limited
+   to this one repository. It asks for read and write access to code, actions, deployments
+   and more on that repo.
+3. **Web service.** Add a service from the GitHub repo, branch **`dev`**. Before the first
+   deploy, set in the service's *Settings*:
+   - Builder: **Dockerfile** (path `/Dockerfile`).
+   - Region: **US East (Virginia)**, 1 replica. Keep it at **one replica**: the analysis
+     queue and rate limits live in the process.
+   - Pre-deploy command: `alembic upgrade head` (timeout 300 s), so a failed migration stops
+     the deploy.
+   - Healthcheck path: `/api/health` (timeout 300 s).
+   - Watch paths: `/**` and `!README.md`, so every push deploys except one that only
+     changes the README.
+   - Public networking: **Generate Domain**. The name only appears after the first deploy.
+4. **Variables** (service *Variables* tab). Add them one at a time in the form rather than the
+   raw editor, which can mangle `${{ }}` references:
+   - `APP_ENV` = `production` (also hides the API docs page)
+   - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}` (a reference, so the password is never
+     copied around)
+   - `PUBLIC_BASE_URL` = `https://${{RAILWAY_PUBLIC_DOMAIN}}`
+   - `SESSION_SECRET` = `${{secret(64)}}` (Railway generates it; never type one)
+   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GROQ_API_KEY` (see below)
+5. **Google.** Do "Google sign-in setup" above using the Railway address as the redirect URI,
+   then add `GOOGLE_CLIENT_ID` (public) and `GOOGLE_CLIENT_SECRET`.
+6. **Groq.** Create a key at console.groq.com/keys, ideally one just for this environment so
+   it can be revoked on its own. Add it as `GROQ_API_KEY`.
+7. **Seal the secrets** (variable's ⋮ menu, *Seal*): `SESSION_SECRET`, `GOOGLE_CLIENT_SECRET`,
+   `GROQ_API_KEY`. A sealed value is hidden from the dashboard and the API for good; the app
+   can still read it. Two cautions: a sealed variable cannot be renamed, only deleted and
+   re-added (a mistyped name like `GROQA_API_KEY` means the app silently runs without AI),
+   and Railway's *staged changes* review panel prints variable values in clear text, so do
+   not open it, or screen-share it, once secrets are in.
+8. **Deploy**, then check: `/api/health` returns `{"status":"ok","database":"ok"}`, the
+   deploy logs show no "sign-in disabled" or "AI disabled" warning, and signing in works.
+
+**Check isolation after every setup.** Sign in with two Google accounts (one in a private
+window), upload a different file in each, and confirm neither sees the other's files, search
+results or chats, and that opening one account's document link as the other shows
+"Document not found".
+
+**Plan limits to know about.** The Trial plan caps a service at 2 vCPU and 1 GB and comes with
+a small credit (about $5 or 30 days). More CPU and memory, such as 4 vCPU and 4 GB, needs a
+paid plan (*Replica Limits* in the service's Settings). Groq's free tier is also small (see
+"AI analysis"), so busy messages are expected under real use.
 
 ## API
 
