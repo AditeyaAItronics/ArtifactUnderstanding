@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
 from app.auth.deps import CurrentUserDep
@@ -13,6 +13,7 @@ from app.db.models import ChatMessage
 from app.db.tenant import tenant_session
 from app.documents import repository as documents
 from app.documents.routes import NOT_FOUND, database
+from app.ratelimit import rate_limited
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -75,7 +76,7 @@ async def get_chat(request: Request, user: CurrentUserDep, document_id: uuid.UUI
         return ChatHistory(messages=[ChatMessageOut.build(m) for m in messages])
 
 
-@router.post("/documents/{document_id}/chat")
+@router.post("/documents/{document_id}/chat", dependencies=[Depends(rate_limited("chat"))])
 async def send_chat(
     request: Request, user: CurrentUserDep, document_id: uuid.UUID, body: ChatRequest
 ) -> ChatReply:

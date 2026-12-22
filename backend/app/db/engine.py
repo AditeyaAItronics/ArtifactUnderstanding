@@ -11,6 +11,8 @@ def create_engine(settings: Settings) -> AsyncEngine | None:
     return create_async_engine(
         async_database_url(settings.database_url),
         pool_pre_ping=True,
+        # Errors must not echo the values being written: those are document and chat text.
+        hide_parameters=True,
         connect_args={"timeout": settings.db_connect_timeout_seconds},
     )
 

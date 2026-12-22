@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     # free-tier tokens-per-minute limit; raise it on paid tiers for fewer calls.
     analysis_text_budget_chars: int = 24_000
     analysis_max_attempts: int = 3
+    # Per-user limits (0 turns one off). They keep one user from using up the shared AI quota.
+    rate_limit_uploads_per_hour: int = 30
+    rate_limit_reanalyze_per_hour: int = 20
+    rate_limit_chats_per_minute: int = 10
     # Chat: earlier messages sent with each question (10 questions and answers).
     chat_history_messages: int = 20
 

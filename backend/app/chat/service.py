@@ -21,17 +21,21 @@ from app.chat import repository
 from app.chat.agent import build_instruction, make_search_tool
 from app.db.models import Analysis, ChatMessage, Document
 from app.db.tenant import tenant_session
+from app.waits import describe_wait
 
 logger = logging.getLogger(__name__)
 
 MAX_ANSWER_CHARS = 20_000
+# A user is waiting, so only short provider waits are worth sitting through.
+MAX_CHAT_WAIT_SECONDS = 10.0
 
 
 class ChatError(Exception):
     status_code = 500
     message = "Something went wrong."
 
-    def __init__(self) -> None:
+    def __init__(self, message: str | None = None) -> None:
+        self.message = message or type(self).message
         super().__init__(self.message)
 
 
@@ -53,6 +57,16 @@ class ChatBusy(ChatError):
 class ChatFailed(ChatError):
     status_code = 502
     message = "The AI couldn't answer. Try again."
+
+
+def busy_text(error: TransientModelError) -> str | None:
+    """What to tell the user; None keeps the default message."""
+    if error.daily:
+        when = f"in about {describe_wait(error.retry_after)}" if error.retry_after else "later"
+        return f"The AI service's daily limit has been reached. Try again {when}."
+    if error.retry_after is not None:
+        return f"The AI service is busy. Try again in {describe_wait(error.retry_after)}."
+    return None
 
 
 @dataclass(frozen=True)
@@ -150,11 +164,15 @@ class ChatService:
                     instruction=instruction, history=history, message=question, tools=tools
                 )
             except TransientModelError as error:
-                if delays:
-                    await asyncio.sleep(delays.pop(0))
+                short = error.retry_after is None or error.retry_after <= MAX_CHAT_WAIT_SECONDS
+                if delays and not error.daily and short:
+                    wait = delays.pop(0)
+                    if error.retry_after is not None:
+                        wait = max(wait, error.retry_after + 0.5)
+                    await asyncio.sleep(wait)
                     continue
                 logger.warning("AI service busy during chat on %s: %s", document_id, error)
-                raise ChatBusy() from None
+                raise ChatBusy(busy_text(error)) from None
             except Exception as error:
                 # Log the type only: provider messages can echo request details.
                 logger.error("Chat failed on %s: %s", document_id, type(error).__name__)

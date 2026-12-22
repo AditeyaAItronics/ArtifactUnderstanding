@@ -29,7 +29,10 @@ pytest_plugins = ["tests.auth.helpers", "tests.documents.helpers"]
 
 @pytest.fixture(autouse=True)
 def no_real_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Tests never reach a real AI provider, even when the shell has a key set."""
+    """Tests never reach a real AI provider, even when the shell has a key set.
+
+    Also marks the environment as "test", so the app leaves logging alone."""
+    monkeypatch.setenv("APP_ENV", "test")
     for name in list(os.environ):
         if name.startswith("GROQ_"):
             monkeypatch.delenv(name)

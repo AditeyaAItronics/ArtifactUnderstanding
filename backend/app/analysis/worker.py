@@ -28,6 +28,7 @@ from app.analysis.analyzer import AnalysisError, AnalysisResult, analyze
 from app.analysis.llm import TextGenerator, TransientModelError
 from app.db.models import Analysis, Document, DocumentChunk
 from app.db.tenant import system_session, tenant_session
+from app.waits import describe_wait
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,13 @@ FAILED_MESSAGE = "Analysis failed. Try re-analyzing."
 TOO_MANY_TRIES_MESSAGE = "Analysis didn't finish after several tries. Try re-analyzing."
 
 Job = tuple[uuid.UUID, uuid.UUID]
+
+
+def busy_message(error: TransientModelError) -> str:
+    if not error.daily:
+        return BUSY_MESSAGE
+    when = f"in about {describe_wait(error.retry_after)}" if error.retry_after else "later"
+    return f"The AI service's daily limit has been reached. Try re-analyzing {when}."
 
 
 class AnalysisWorker:
@@ -132,7 +140,7 @@ class AnalysisWorker:
             await self._fail(user_id, document_id, str(error))
         except TransientModelError as error:
             logger.warning("AI service busy for document %s: %s", document_id, error)
-            await self._fail(user_id, document_id, BUSY_MESSAGE)
+            await self._fail(user_id, document_id, busy_message(error))
         except asyncio.CancelledError:
             raise  # Shutting down: left `analyzing`, recovered on next start.
         except Exception as error:

@@ -3,7 +3,7 @@ import logging
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.analysis.worker import AnalysisWorker
@@ -21,6 +21,7 @@ from app.documents.schemas import (
     Facets,
     FacetValue,
 )
+from app.ratelimit import rate_limited
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/documents")
@@ -37,7 +38,7 @@ def database(request: Request) -> async_sessionmaker[AsyncSession]:
     return sessionmaker
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, dependencies=[Depends(rate_limited("upload"))])
 async def upload_document(request: Request, user: CurrentUserDep, file: UploadFile) -> DocumentOut:
     settings: Settings = request.app.state.settings
     sessionmaker = database(request)
@@ -141,7 +142,11 @@ async def get_document(
         return DocumentDetail.from_models(*found)
 
 
-@router.post("/{document_id}/reanalyze", status_code=202)
+@router.post(
+    "/{document_id}/reanalyze",
+    status_code=202,
+    dependencies=[Depends(rate_limited("reanalyze"))],
+)
 async def reanalyze_document(
     request: Request, user: CurrentUserDep, document_id: uuid.UUID
 ) -> DocumentDetail:

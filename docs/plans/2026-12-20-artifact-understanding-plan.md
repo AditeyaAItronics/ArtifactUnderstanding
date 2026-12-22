@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-20
 - **Branch:** `dev` (the only working branch — no feature branches)
-- **Status:** In progress — milestones 1 (skeleton), 2 (database and tenancy), 3 (Google sign-in), 4 (upload and extraction), 5 (analysis), 6 (search) and 7 (chat) done
+- **Status:** In progress — milestones 1 (skeleton), 2 (database and tenancy), 3 (Google sign-in), 4 (upload and extraction), 5 (analysis), 6 (search), 7 (chat) and 8 (hardening) done
 
 ---
 
@@ -454,6 +454,38 @@ version, and that the chosen Groq model is still offered.
 - Secrets only in Railway variables; `.env` git-ignored; `.env.example` documents names.
 - Logs never contain document text, chat content, or tokens; log user ids and document ids only.
 - Rendering: AI output rendered as text/Markdown with HTML disabled (no XSS via model output).
+
+### As built (milestone 8)
+
+- **Audit result:** a walk over every route in the app's OpenAPI schema confirms each
+  `/api` route outside health and sign-in answers 401 without a session, and every
+  per-document route answers a foreign id exactly like a missing one (same status and body).
+  A delete removes chunks, analysis and chat. These passed on the existing code; they now
+  guard future routes.
+- **Rate limits:** in-memory token buckets per user (`app/ratelimit.py`): uploads 30/hour,
+  re-analyze 20/hour, chat 10/minute, configurable, `0` = off. A route dependency on top of
+  sign-in, so signed-out callers get 401, not 429. Known limit: for uploads the body is read
+  before the check runs. Single instance only, like the analysis queue.
+- **Headers:** CSP `default-src 'self'` with no `unsafe-inline` (the built app has no inline
+  scripts or styles), images also from `https://*.googleusercontent.com`, `frame-ancestors
+  'none'`, `object-src 'none'`; plus `nosniff`, `Referrer-Policy: no-referrer`,
+  Permissions-Policy, COOP, HSTS only over https. Checked in a browser: an offsite image and
+  an inline script were blocked, the Google avatar host was not.
+- **Request ids and errors:** our own id per request (a caller-supplied one is ignored, so it
+  can't forge log lines); unexpected errors give `{"detail": "Something went wrong.
+  Reference: <id>"}` with the traceback only in the log.
+- **Logging fixes found while auditing:** (1) application INFO logs never reached the server
+  output, because nothing configured Python logging; it is now configured at startup (skipped
+  when `APP_ENV=test`). (2) uvicorn's access log wrote full URLs, so search terms and the
+  one-time OAuth code; replaced by a path-only request log. (3) SQLAlchemy errors echo the
+  parameters being written (document text); the engine now sets `hide_parameters`.
+- **Clearer AI-busy messages:** the provider's rate-limit text is reduced to two facts,
+  daily cap or not, and its suggested wait; the text itself is never passed on. A daily cap
+  is not retried and says "daily limit reached ... try in about N minutes/hours". Short waits
+  are honoured (analysis up to 90 s, chat up to 10 s); longer ones fail fast with the wait
+  shown.
+- **Not done:** rate limiting the unauthenticated sign-in endpoints (would need trusted
+  client-IP handling behind Railway's proxy), and a per-user daily AI budget.
 
 ---
 

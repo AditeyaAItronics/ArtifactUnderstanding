@@ -34,4 +34,4 @@ USER appuser
 ENV APP_ENV=production
 EXPOSE 8000
 # Railway sets $PORT. Proxy headers: Railway terminates TLS in front of the app.
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*'"]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*' --no-access-log"]

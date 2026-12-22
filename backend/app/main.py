@@ -17,7 +17,9 @@ from app.chat.service import ChatService
 from app.config import Settings, get_settings
 from app.db import create_engine
 from app.documents import routes as document_routes
-from app.security import require_csrf_header
+from app.logging_config import configure_logging
+from app.ratelimit import build_limits
+from app.security import harden
 from app.spa import create_spa_router
 
 logger = logging.getLogger(__name__)
@@ -109,6 +111,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if settings.app_env != "test":
+            configure_logging()
         if analysis is not None:
             await analysis.start()
             try:
@@ -137,8 +141,9 @@ def create_app(
     app.state.auth = build_auth(settings, sessionmaker, google)
     app.state.analysis = analysis
     app.state.chat = chat
+    app.state.limits = build_limits(settings)
 
-    app.middleware("http")(require_csrf_header)
+    harden(app, settings)
     app.include_router(health.router, prefix="/api")
     app.include_router(auth_routes.router, prefix="/api")
     app.include_router(document_routes.router, prefix="/api")

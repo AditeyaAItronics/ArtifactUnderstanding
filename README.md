@@ -34,7 +34,11 @@ Design and milestones: [docs/plans/2026-12-20-artifact-understanding-plan.md](do
   with quotes. Conversations are saved per document and can be cleared. The library shows
   chat activity on each row, a "Recently chatted" order, and a Recent chats panel.
 
-Hardening and deployment come next.
+- Milestone 8 (hardening): per-user rate limits, a strict security-header policy, request
+  ids and a generic 500 page, request logs without query strings, and clearer "AI busy"
+  messages that tell a daily cap from a per-minute limit.
+
+Deployment comes next.
 
 ## Google sign-in setup
 
@@ -87,7 +91,7 @@ cd backend
 copy .env.example .env
 uv sync
 uv run alembic upgrade head
-uv run uvicorn app.main:app --reload --port 8000
+uv run uvicorn app.main:app --reload --port 8000 --no-access-log
 
 # 3. Frontend on http://localhost:5173 (proxies /api to the backend)
 cd frontend
@@ -123,6 +127,25 @@ cd backend; uv run alembic revision --autogenerate -m "describe the change"
 
 Review the generated file, and add RLS policy and `app_tenant` grants for any new user-owned
 table (see the initial migration).
+
+## Limits, headers and logs
+
+- **Rate limits (per signed-in user, in memory, so single instance only):** 30 uploads per
+  hour (`RATE_LIMIT_UPLOADS_PER_HOUR`), 20 re-analyses per hour
+  (`RATE_LIMIT_REANALYZE_PER_HOUR`), 10 chat questions per minute
+  (`RATE_LIMIT_CHATS_PER_MINUTE`). Over the limit the API answers `429` with `Retry-After`
+  and "Try again in N seconds". `0` turns a limit off. They protect the shared Groq quota.
+- **Security headers on every response:** a strict Content-Security-Policy (own scripts and
+  styles only, images from itself and Google profile pictures, no framing), `nosniff`,
+  `Referrer-Policy: no-referrer`, a locked-down Permissions-Policy, and HSTS when
+  `PUBLIC_BASE_URL` is https. API responses are `Cache-Control: no-store`.
+- **Request ids:** every response carries `X-Request-ID`. An unexpected error returns a
+  generic 500 with "Reference: <id>"; the full error is in the server log under that id.
+- **Logs never hold user content:** the request log (`app.access`) records method, path,
+  status, time and id, never the query string (search terms, one-time sign-in codes).
+  uvicorn's own access log prints full URLs, so run with `--no-access-log` (the Dockerfile
+  does) and the app also switches it off. Database errors hide the values being written.
+  Application logs carry user and document ids, never document or chat text.
 
 ## AI analysis
 

@@ -61,6 +61,9 @@ FINAL_FROM_SECTIONS_NOTE = (
     "in order. Analyze the whole document from them."
 )
 
+# Longest wait the provider may ask for that we will sit through in a background retry.
+MAX_PROVIDER_WAIT_SECONDS = 90.0
+
 FAILED_TO_PARSE = "The AI response couldn't be understood. Try re-analyzing."
 
 
@@ -150,10 +153,16 @@ async def _generate(
     while True:
         try:
             return await generator.generate(instruction=instruction, prompt=prompt)
-        except TransientModelError:
-            if not delays:
+        except TransientModelError as error:
+            # A daily cap won't clear by waiting; a long wait isn't worth holding a worker for.
+            if error.daily or not delays:
                 raise
-            await asyncio.sleep(delays.pop(0))
+            wait = delays.pop(0)
+            if error.retry_after is not None:
+                if error.retry_after > MAX_PROVIDER_WAIT_SECONDS:
+                    raise
+                wait = max(wait, error.retry_after + 0.5)
+            await asyncio.sleep(wait)
 
 
 def _windows(parts: Sequence[str], budget: int) -> list[str]:
