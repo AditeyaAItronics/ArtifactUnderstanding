@@ -27,7 +27,11 @@ function renderAt(id: string) {
 }
 
 function serve(document: DocumentDetail, extra?: (url: string, init?: RequestInit) => Response | null) {
-  return mockFetch((url, init) => extra?.(url, init) ?? json(200, document))
+  return mockFetch((url, init) => {
+    const custom = extra?.(url, init)
+    if (custom) return custom
+    return url.endsWith('/chat') ? json(200, { messages: [] }) : json(200, document)
+  })
 }
 
 afterEach(() => {
@@ -52,11 +56,30 @@ describe('DocumentPage', () => {
     expect(screen.getByRole('button', { name: 'Re-analyze' })).toBeTruthy()
   })
 
+  it('offers chat next to the analysis, even while the document is still being analyzed', async () => {
+    const document = detail({ status: 'analyzing' })
+    serve(document)
+
+    renderAt(document.id)
+
+    expect(await screen.findByRole('textbox', { name: 'Your question' })).toBeTruthy()
+  })
+
+  it('offers no chat when the file had no text', async () => {
+    const scan = detail({ status: 'failed', char_count: 0, error: 'No selectable text.' })
+    serve(scan)
+
+    renderAt(scan.id)
+
+    expect(await screen.findByText('No selectable text.')).toBeTruthy()
+    expect(screen.queryByRole('textbox', { name: 'Your question' })).toBeNull()
+  })
+
   it('says it is analyzing and polls until the analysis arrives', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const pending = detail({ status: 'analyzing' })
     let current: DocumentDetail = pending
-    const fetchMock = mockFetch(() => json(200, current))
+    const fetchMock = mockFetch((url) => (url.endsWith('/chat') ? json(200, { messages: [] }) : json(200, current)))
 
     renderAt(pending.id)
 

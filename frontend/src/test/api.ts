@@ -13,6 +13,8 @@ export function doc(overrides: Partial<DocumentSummary> = {}): DocumentSummary {
     created_at: '2026-12-21T10:00:00Z',
     tags: [],
     doc_type: null,
+    chat_message_count: 0,
+    last_chat_at: null,
     ...overrides,
   }
 }

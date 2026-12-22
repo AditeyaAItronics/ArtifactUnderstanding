@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-20
 - **Branch:** `dev` (the only working branch — no feature branches)
-- **Status:** In progress — milestones 1 (skeleton), 2 (database and tenancy), 3 (Google sign-in), 4 (upload and extraction), 5 (analysis) and 6 (search) done
+- **Status:** In progress — milestones 1 (skeleton), 2 (database and tenancy), 3 (Google sign-in), 4 (upload and extraction), 5 (analysis), 6 (search) and 7 (chat) done
 
 ---
 
@@ -325,6 +325,8 @@ version, and that the chosen Groq model is still offered.
 
 ### 9.2 Chat agent
 
+(Design below; what was actually built is in 9.4.)
+
 - ADK `LlmAgent` instructed to answer **only from the given document**, cite short quotes,
   and say so when the answer isn't in the document.
 - **Context:** for documents within the text budget, include the full text in the system
@@ -339,6 +341,42 @@ version, and that the chosen Groq model is still offered.
   in-memory ADK session; new user + assistant messages persisted after the run.
 - **Prompt injection posture:** document text is wrapped and labeled as untrusted data in the
   prompt; the agent has no tools with side effects (read-only, single-document scope).
+
+### 9.4 As built (milestone 7)
+
+- **Model wrapper:** `AdkGenerator.converse` runs an ADK agent with the earlier turns
+  replayed as events in a throwaway in-memory session, plus optional tools. Analysis and
+  chat share one wrapper and one Groq client.
+- **Context:** a document within the text budget (24,000 characters) goes into the
+  instruction in full, wrapped as untrusted data. A longer one gets its stored summary for
+  orientation and the `search_in_document` tool.
+- **Tool scoping:** the tool is built per request with the user and document ids bound on
+  the server; the model passes only a query. It matches any of the query's words (OR),
+  ranked, returns up to 5 passages, and reads through a tenant session with explicit
+  `user_id` and `document_id` filters. Test: a query for another user's secret finds nothing.
+- **History:** the last 20 messages (`CHAT_HISTORY_MESSAGES`) are sent with each question.
+  The question and answer are stored together, in one transaction, only after a successful
+  answer; failed turns store nothing and the browser keeps the typed text. If the document
+  is deleted while the model is answering, nothing is stored. Answers are capped at 20,000
+  characters.
+- **Errors:** busy or rate-limited gives 503 after retries (3 s, then 8 s), any other model
+  failure gives 502; both use fixed messages and log only the exception type.
+- **Chat works without analysis:** it needs only the extracted text, so a document whose
+  analysis failed can still be discussed. Files with no text get 409.
+- **Library:** rows show message count and last chat time linking to the chat; "Recently
+  chatted" sort (`sort=recent_chat`: chatted documents first, then the rest newest first);
+  Recent chats panel (`GET /chats/recent`), hidden until there is a chat and while a
+  search or filter is active.
+- **Frontend:** chat beside the analysis on wide screens, stacked on narrow ones. Messages
+  render as text; only `**bold**` is styled, as elements, never as HTML.
+- **Isolation:** with the chat module's own `user_id` filters removed, Row-Level Security
+  alone kept the isolation tests green. With RLS removed too, 1 of 3 failed, because chat
+  routes also check ownership through the documents repository (a further layer).
+- **Live finding:** Groq's free tier is tight (see README): 100 requests per day on
+  `gpt-oss-120b`; 10 requests and 8,000 tokens per minute on `gpt-oss-20b`. A daily cap
+  shows up as "busy". Real use needs a paid tier.
+- **Not done:** streaming replies (answers arrive whole), and per-user chat rate limits
+  (milestone 8).
 
 ---
 

@@ -25,11 +25,12 @@ def client_factory(
     """Open TestClients on apps with custom settings; all closed at teardown."""
     clients: list[TestClient] = []
 
-    def make(*, generator: Any = None, **settings: Any) -> TestClient:
+    def make(*, generator: Any = None, chat_model: Any = None, **settings: Any) -> TestClient:
         app = create_app(
             auth_settings(tmp_path, migrated_database_url, **settings),
             google=fake_google,
             generator=generator,
+            chat_model=chat_model,
         )
         test_client = TestClient(app, base_url="http://localhost:8000")
         test_client.__enter__()

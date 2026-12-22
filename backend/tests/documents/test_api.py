@@ -41,6 +41,8 @@ def test_upload_pdf_stores_text_and_chunks(users: Users, migrated_database_url: 
         "tags",
         "doc_type",
         "snippet",
+        "chat_message_count",
+        "last_chat_at",
     }
     chunks = count_rows(
         migrated_database_url,

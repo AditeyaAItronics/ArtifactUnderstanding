@@ -137,7 +137,7 @@ def _string_list(data: dict[str, Any], key: str) -> list[str]:
 # --- the flow ----------------------------------------------------------------
 
 
-def _wrap(tag: str, text: str) -> str:
+def wrap_untrusted(tag: str, text: str) -> str:
     # The text can't close our delimiter early and smuggle "instructions" after it.
     safe = re.sub(rf"</\s*({tag})", r"</ \1", text, flags=re.IGNORECASE)
     return f"<{tag}>\n{safe}\n</{tag}>"
@@ -180,7 +180,7 @@ async def analyze(
     retry_delays: Sequence[float] = (2.0, 5.0, 15.0),
 ) -> AnalysisResult:
     if len(text) <= text_budget:
-        prompt = "Analyze this document.\n\n" + _wrap("document", text)
+        prompt = "Analyze this document.\n\n" + wrap_untrusted("document", text)
     else:
         notes = list(chunks)
         while True:
@@ -188,7 +188,7 @@ async def analyze(
                 await _generate(
                     generator,
                     SECTION_INSTRUCTION,
-                    "Summarize this part.\n\n" + _wrap("document", window),
+                    "Summarize this part.\n\n" + wrap_untrusted("document", window),
                     retry_delays,
                 )
                 for window in _windows(notes, text_budget)
@@ -196,7 +196,7 @@ async def analyze(
             combined = "\n\n---\n\n".join(notes)
             if len(combined) <= text_budget or len(notes) == 1:
                 break
-        prompt = FINAL_FROM_SECTIONS_NOTE + "\n\n" + _wrap("section_summaries", combined)
+        prompt = FINAL_FROM_SECTIONS_NOTE + "\n\n" + wrap_untrusted("section_summaries", combined)
 
     raw = await _generate(generator, ANALYZE_INSTRUCTION, prompt, retry_delays)
     try:

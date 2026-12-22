@@ -6,12 +6,14 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import health
-from app.analysis.llm import AdkGenerator, TextGenerator
+from app.analysis.llm import AdkGenerator, ChatModel, TextGenerator
 from app.analysis.worker import AnalysisWorker
 from app.auth import routes as auth_routes
 from app.auth.google import GoogleOAuthClient
 from app.auth.session import SessionCodec
 from app.auth.state import AuthState, Cookies
+from app.chat import routes as chat_routes
+from app.chat.service import ChatService
 from app.config import Settings, get_settings
 from app.db import create_engine
 from app.documents import routes as document_routes
@@ -48,33 +50,53 @@ def build_auth(
     )
 
 
-def build_analysis(
+def build_ai(
     settings: Settings,
     sessionmaker: async_sessionmaker[AsyncSession] | None,
     generator: TextGenerator | None,
-) -> AnalysisWorker | None:
+    chat_model: ChatModel | None,
+) -> tuple[AnalysisWorker | None, ChatService | None]:
+    """Analysis worker and chat service. Both share one Groq client unless tests inject fakes."""
     if sessionmaker is None:
-        return None
-    if generator is None:
-        if settings.groq_api_key is None or not settings.groq_api_key.get_secret_value():
-            logger.warning("AI analysis disabled: set GROQ_API_KEY")
-            return None
-        generator = AdkGenerator(
-            settings.groq_model, api_key=settings.groq_api_key.get_secret_value()
+        return None, None
+    if generator is None or chat_model is None:
+        if settings.groq_api_key is not None and settings.groq_api_key.get_secret_value():
+            shared = AdkGenerator(
+                settings.groq_model, api_key=settings.groq_api_key.get_secret_value()
+            )
+            generator = generator or shared
+            chat_model = chat_model or shared
+        else:
+            logger.warning("AI analysis and chat disabled: set GROQ_API_KEY")
+    analysis = (
+        AnalysisWorker(
+            sessionmaker,
+            generator,
+            concurrency=settings.analysis_concurrency,
+            text_budget=settings.analysis_text_budget_chars,
+            max_attempts=settings.analysis_max_attempts,
         )
-    return AnalysisWorker(
-        sessionmaker,
-        generator,
-        concurrency=settings.analysis_concurrency,
-        text_budget=settings.analysis_text_budget_chars,
-        max_attempts=settings.analysis_max_attempts,
+        if generator is not None
+        else None
     )
+    chat = (
+        ChatService(
+            sessionmaker,
+            chat_model,
+            text_budget=settings.analysis_text_budget_chars,
+            history_limit=settings.chat_history_messages,
+        )
+        if chat_model is not None
+        else None
+    )
+    return analysis, chat
 
 
 def create_app(
     settings: Settings | None = None,
     google: GoogleOAuthClient | None = None,
     generator: TextGenerator | None = None,
+    chat_model: ChatModel | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     engine = create_engine(settings)
@@ -83,7 +105,7 @@ def create_app(
         async_sessionmaker(engine, expire_on_commit=False) if engine is not None else None
     )
 
-    analysis = build_analysis(settings, sessionmaker, generator)
+    analysis, chat = build_ai(settings, sessionmaker, generator, chat_model)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -114,12 +136,14 @@ def create_app(
     app.state.sessionmaker = sessionmaker
     app.state.auth = build_auth(settings, sessionmaker, google)
     app.state.analysis = analysis
+    app.state.chat = chat
 
     app.middleware("http")(require_csrf_header)
     app.include_router(health.router, prefix="/api")
     app.include_router(auth_routes.router, prefix="/api")
     app.include_router(document_routes.router, prefix="/api")
     app.include_router(document_routes.facets_router, prefix="/api")
+    app.include_router(chat_routes.router, prefix="/api")
     # Must be last: catch-all for the single-page app.
     app.include_router(create_spa_router(settings.static_dir))
     return app

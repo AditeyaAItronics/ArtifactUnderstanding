@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
-import type { Facets } from '../api/client'
+import type { Facets, RecentChat } from '../api/client'
 import { doc, json, mockFetch, page } from '../test/api'
 import { LibraryPage, POLL_INTERVAL_MS, SEARCH_DELAY_MS } from './LibraryPage'
 
@@ -12,8 +12,16 @@ function pick(...files: File[]) {
 const NO_FACETS: Facets = { tags: [], doc_types: [] }
 
 /** Like mockFetch, but answers /api/facets itself; `handler` sees every other request. */
-function serveLibrary(handler: (url: string, init?: RequestInit) => Response, facets = NO_FACETS) {
-  return mockFetch((url, init) => (url.startsWith('/api/facets') ? json(200, facets) : handler(url, init)))
+function serveLibrary(
+  handler: (url: string, init?: RequestInit) => Response,
+  facets = NO_FACETS,
+  recent: RecentChat[] = [],
+) {
+  return mockFetch((url, init) => {
+    if (url.startsWith('/api/facets')) return json(200, facets)
+    if (url.startsWith('/api/chats/recent')) return json(200, { chats: recent })
+    return handler(url, init)
+  })
 }
 
 function listCalls(fetchMock: ReturnType<typeof mockFetch>): URLSearchParams[] {
@@ -224,17 +232,71 @@ describe('LibraryPage', () => {
     expect(await screen.findByText('all.pdf')).toBeTruthy()
   })
 
-  it('offers newest-first ordering only while searching', async () => {
+  it('offers best match only while searching, and recently chatted always', async () => {
     const fetchMock = serveLibrary(() => page([doc()]))
 
     renderPage('/?q=uptime')
     const sort = await screen.findByRole('combobox', { name: 'Order' })
+    expect(screen.getByRole('option', { name: 'Best match' })).toBeTruthy()
     fireEvent.change(sort, { target: { value: 'newest' } })
-
     await vi.waitFor(() => expect(listCalls(fetchMock).at(-1)?.get('sort')).toBe('newest'))
     cleanup()
+
     renderPage('/')
+    const plain = await screen.findByRole('combobox', { name: 'Order' })
+    expect(screen.queryByRole('option', { name: 'Best match' })).toBeNull()
+    fireEvent.change(plain, { target: { value: 'recent_chat' } })
+    await vi.waitFor(() => expect(listCalls(fetchMock).at(-1)?.get('sort')).toBe('recent_chat'))
+  })
+
+  it('shows chat activity on a row and links to its chat', async () => {
+    const chatted = doc({
+      filename: 'contract.pdf',
+      chat_message_count: 4,
+      last_chat_at: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+    })
+    serveLibrary(() => page([chatted, doc({ filename: 'quiet.pdf' })]))
+
+    renderPage()
+
+    const link = await screen.findByRole('link', { name: /4 messages · Last chat 2 days ago/ })
+    expect(link.getAttribute('href')).toBe(`/documents/${chatted.id}#chat`)
+    expect(screen.getAllByRole('link', { name: /messages/ })).toHaveLength(1)
+  })
+
+  it('lists recent chats and hides the panel while filtering', async () => {
+    const recent: RecentChat[] = [
+      {
+        document_id: 'd1',
+        filename: 'vendor-contract.pdf',
+        last_chat_at: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+        chat_message_count: 6,
+        last_question: 'When can either party terminate?',
+      },
+    ]
+    serveLibrary(() => page([doc()]), NO_FACETS, recent)
+
+    renderPage()
+
+    const panel = await screen.findByRole('region', { name: 'Recent chats' })
+    const link = within(panel).getByRole('link', { name: /vendor-contract\.pdf/ })
+    expect(link.getAttribute('href')).toBe('/documents/d1#chat')
+    expect(within(panel).getByText(/When can either party terminate\?/)).toBeTruthy()
+    expect(within(panel).getByText(/3 hours ago/)).toBeTruthy()
+
+    cleanup()
+    serveLibrary(() => page([doc()]), NO_FACETS, recent)
+    renderPage('/?q=anything')
     await screen.findByRole('list', { name: 'Documents' })
-    expect(screen.queryByRole('combobox', { name: 'Order' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Recent chats' })).toBeNull()
+  })
+
+  it('hides the recent chats panel until there is a chat', async () => {
+    serveLibrary(() => page([doc()]))
+
+    renderPage()
+
+    await screen.findByRole('list', { name: 'Documents' })
+    expect(screen.queryByRole('region', { name: 'Recent chats' })).toBeNull()
   })
 })

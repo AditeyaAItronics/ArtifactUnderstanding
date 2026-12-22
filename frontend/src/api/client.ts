@@ -89,6 +89,8 @@ export type DocumentSummary = {
   doc_type: string | null
   /** Search results only: the best-matching passage as plain-text parts. */
   snippet?: SnippetPart[] | null
+  chat_message_count: number
+  last_chat_at: string | null
 }
 
 export type SnippetPart = { text: string; match: boolean }
@@ -117,7 +119,7 @@ export type LibraryQuery = {
   q?: string
   tag?: string
   doc_type?: string
-  sort?: 'newest' | 'relevance'
+  sort?: 'newest' | 'recent_chat'
 }
 
 export function listDocuments(query: LibraryQuery = {}): Promise<DocumentPage> {
@@ -155,6 +157,50 @@ export function reanalyzeDocument(id: string): Promise<DocumentDetail> {
   return apiFetch<DocumentDetail>(`/documents/${encodeURIComponent(id)}/reanalyze`, {
     method: 'POST',
   })
+}
+
+export type ChatMessage = {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  created_at: string
+}
+
+export const MAX_CHAT_MESSAGE_CHARS = 2000
+
+export async function getChat(documentId: string): Promise<ChatMessage[]> {
+  const body = await apiFetch<{ messages: ChatMessage[] }>(
+    `/documents/${encodeURIComponent(documentId)}/chat`,
+  )
+  return body.messages
+}
+
+export function sendChat(
+  documentId: string,
+  message: string,
+): Promise<{ question: ChatMessage; answer: ChatMessage }> {
+  return apiFetch(`/documents/${encodeURIComponent(documentId)}/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message }),
+  })
+}
+
+export function clearChat(documentId: string): Promise<void> {
+  return apiFetch<void>(`/documents/${encodeURIComponent(documentId)}/chat`, { method: 'DELETE' })
+}
+
+export type RecentChat = {
+  document_id: string
+  filename: string
+  last_chat_at: string
+  chat_message_count: number
+  last_question: string
+}
+
+export async function getRecentChats(limit = 5): Promise<RecentChat[]> {
+  const body = await apiFetch<{ chats: RecentChat[] }>(`/chats/recent?limit=${limit}`)
+  return body.chats
 }
 
 export function deleteDocument(id: string): Promise<void> {

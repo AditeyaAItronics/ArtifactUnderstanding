@@ -34,6 +34,8 @@ class DocumentOut(BaseModel):
     doc_type: str | None
     # Search results only: the best-matching passage, as plain text parts.
     snippet: list[SnippetPart] | None = None
+    chat_message_count: int = 0
+    last_chat_at: datetime | None = None
 
     @classmethod
     def build(
@@ -42,6 +44,8 @@ class DocumentOut(BaseModel):
         tags: list[str] | None = None,
         doc_type: str | None = None,
         snippet: list[tuple[str, bool]] | None = None,
+        chat_message_count: int = 0,
+        last_chat_at: datetime | None = None,
     ) -> "DocumentOut":
         return cls(
             id=document.id,
@@ -55,6 +59,8 @@ class DocumentOut(BaseModel):
             tags=tags or [],
             doc_type=doc_type,
             snippet=[SnippetPart(text=t, match=m) for t, m in snippet] if snippet else None,
+            chat_message_count=chat_message_count,
+            last_chat_at=last_chat_at,
         )
 
 

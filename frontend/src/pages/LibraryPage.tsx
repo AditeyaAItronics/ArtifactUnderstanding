@@ -6,14 +6,23 @@ import {
   MAX_UPLOAD_MB,
   checkFile,
   getFacets,
+  getRecentChats,
   listDocuments,
   uploadDocument,
   type DocumentSummary,
   type Facets,
   type FacetValue,
+  type RecentChat,
   type SnippetPart,
 } from '../api/client'
-import { STATUS_LABELS, formatDate, formatDocType, formatSize, isProcessing } from '../documents/format'
+import {
+  STATUS_LABELS,
+  formatDate,
+  formatDocType,
+  formatRelative,
+  formatSize,
+  isProcessing,
+} from '../documents/format'
 
 export const POLL_INTERVAL_MS = 5000
 /** Pause after typing before the search runs. */
@@ -49,7 +58,10 @@ export function LibraryPage() {
   const q = params.get('q') ?? ''
   const tag = params.get('tag') ?? ''
   const docType = params.get('type') ?? ''
-  const sort = params.get('sort') === 'newest' ? 'newest' : ''
+  const rawSort = params.get('sort')
+  const sort = rawSort === 'newest' || rawSort === 'recent_chat' ? rawSort : ''
+  // Without a search, "newest" is the default order and has no separate choice.
+  const sortChoice = sort === 'newest' && !q ? '' : sort
   const filtering = Boolean(q || tag || docType)
 
   const setParam = useCallback(
@@ -112,6 +124,23 @@ export function LibraryPage() {
     const timer = setTimeout(() => setReload((n) => n + 1), POLL_INTERVAL_MS)
     return () => clearTimeout(timer)
   }, [processing, documents])
+
+  // Recent conversations, for one-click return. Refreshed with the list, so a chat just
+  // finished on a document page shows up when you come back.
+  const [recentChats, setRecentChats] = useState<RecentChat[]>([])
+  useEffect(() => {
+    let cancelled = false
+    getRecentChats(5)
+      .then((chats) => {
+        if (!cancelled) setRecentChats(chats)
+      })
+      .catch(() => {
+        // Optional: the library works without it.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Filter choices; refreshed when processing settles, since analysis adds tags.
   const [facets, setFacets] = useState<Facets>({ tags: [], doc_types: [] })
@@ -221,13 +250,34 @@ export function LibraryPage() {
               </option>
             ))}
           </select>
-          {q && (
-            <select aria-label="Order" value={sort} onChange={(event) => setParam('sort', event.target.value)}>
-              <option value="">Best match</option>
-              <option value="newest">Newest</option>
-            </select>
-          )}
+          <select aria-label="Order" value={sortChoice} onChange={(event) => setParam('sort', event.target.value)}>
+            {q ? (
+              <>
+                <option value="">Best match</option>
+                <option value="newest">Newest</option>
+              </>
+            ) : (
+              <option value="">Newest</option>
+            )}
+            <option value="recent_chat">Recently chatted</option>
+          </select>
         </div>
+      )}
+
+      {!filtering && recentChats.length > 0 && (
+        <section className="recent-chats" aria-label="Recent chats">
+          <h3>Recent chats</h3>
+          <ul>
+            {recentChats.map((chat) => (
+              <li key={chat.document_id}>
+                <Link to={`/documents/${chat.document_id}#chat`}>{chat.filename}</Link>
+                <span className="muted small"> · {formatRelative(chat.last_chat_at)}</span>
+                <br />
+                <span className="muted small">“{chat.last_question}”</span>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {uploads.length > 0 && (
@@ -273,6 +323,12 @@ export function LibraryPage() {
                   {formatSize(document.size_bytes)} · {formatDate(document.created_at)}
                 </span>
                 {document.snippet && document.snippet.length > 0 && <Snippet parts={document.snippet} />}
+                {document.chat_message_count > 0 && document.last_chat_at && (
+                  <Link className="chat-link small" to={`/documents/${document.id}#chat`}>
+                    Chat: {document.chat_message_count} messages · Last chat{' '}
+                    {formatRelative(document.last_chat_at)}
+                  </Link>
+                )}
                 {document.tags.length > 0 && (
                   <span className="tags small">
                     {document.tags.map((tag) => (

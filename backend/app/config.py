@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     # free-tier tokens-per-minute limit; raise it on paid tiers for fewer calls.
     analysis_text_budget_chars: int = 24_000
     analysis_max_attempts: int = 3
+    # Chat: earlier messages sent with each question (10 questions and answers).
+    chat_history_messages: int = 20
 
     @property
     def auth_configured(self) -> bool:

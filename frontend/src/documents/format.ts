@@ -25,3 +25,23 @@ export function formatDate(iso: string): string {
 export function formatDocType(docType: string): string {
   return docType.charAt(0).toUpperCase() + docType.slice(1)
 }
+
+/** "just now", "5 minutes ago", "3 days ago"; older than a month falls back to the date. */
+export function formatRelative(iso: string, now: number = Date.now()): string {
+  const seconds = Math.max(0, Math.round((now - new Date(iso).getTime()) / 1000))
+  if (seconds < 60) return 'just now'
+  const units: [number, string][] = [
+    [60, 'minute'],
+    [60, 'hour'],
+    [24, 'day'],
+  ]
+  let value = seconds
+  let label = 'second'
+  for (const [size, name] of units) {
+    if (value < size) break
+    value = Math.floor(value / size)
+    label = name
+  }
+  if (label === 'day' && value >= 30) return formatDate(iso)
+  return `${value} ${label}${value === 1 ? '' : 's'} ago`
+}

@@ -286,3 +286,102 @@ mark {
   text-align: center;
   padding: 24px 0;
 }
+
+.document-columns {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0 24px;
+  align-items: start;
+}
+
+@media (min-width: 960px) {
+  .document-columns {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.chat-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+button.link-button {
+  border: 0;
+  background: none;
+  color: #2563eb;
+  padding: 0;
+  font-size: 14px;
+}
+
+.messages {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 480px;
+  overflow: auto;
+  padding: 4px 0;
+}
+
+.message {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 92%;
+}
+
+.message.user {
+  align-self: flex-end;
+  background: #eef2ff;
+}
+
+.message.assistant {
+  align-self: flex-start;
+  background: #f3f4f6;
+}
+
+.composer {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  margin-top: 12px;
+}
+
+.composer textarea {
+  flex: 1;
+  font: inherit;
+  padding: 8px 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  resize: vertical;
+}
+
+.recent-chats {
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  padding: 4px 20px 12px;
+  margin: 16px 0;
+}
+
+.recent-chats h3 {
+  font-size: 15px;
+  margin: 12px 0 6px;
+}
+
+.recent-chats ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.recent-chats li {
+  padding: 6px 0;
+}
+
+.chat-link {
+  display: block;
+  margin-top: 4px;
+}

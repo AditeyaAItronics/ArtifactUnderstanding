@@ -11,15 +11,17 @@ Every query runs in a tenant session (RLS) and also filters on user_id explicitl
 import re
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal
 
 from sqlalchemy import ColumnElement, Select, and_, case, func, literal, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
+from app.chat.repository import activity
 from app.db.models import Analysis, Document, DocumentChunk
 
-Sort = Literal["newest", "relevance"]
+Sort = Literal["newest", "relevance", "recent_chat"]
 Status = Literal["pending", "analyzing", "ready", "failed"]
 
 # Control characters can't occur in stored text (stripped at extraction), so they mark
@@ -50,6 +52,8 @@ class Hit:
     doc_type: str | None
     # Highlighted excerpt as (text, is_match) parts; None for filename-only matches.
     snippet: list[tuple[str, bool]] | None
+    chat_message_count: int
+    last_chat_at: datetime | None
 
 
 def _escape_like(value: str) -> str:
@@ -89,7 +93,14 @@ async def search_documents(
     if filters.status:
         conditions.append(Document.status == filters.status)
 
-    columns: list[Any] = [Document, Analysis.tags, Analysis.doc_type]
+    chats = activity(user_id).subquery()
+    columns: list[Any] = [
+        Document,
+        Analysis.tags,
+        Analysis.doc_type,
+        func.coalesce(chats.c.message_count, 0).label("chat_message_count"),
+        chats.c.last_chat_at,
+    ]
     statement: Select[Any]
     tsquery = func.websearch_to_tsquery(ENGLISH, q)
     if q:
@@ -117,6 +128,7 @@ async def search_documents(
         statement = (
             select(*columns, best_chunk.c.chunk_id, score.label("score"))
             .outerjoin(Analysis, analysis_join)
+            .outerjoin(chats, chats.c.document_id == Document.id)
             .outerjoin(best_chunk, best_chunk.c.document_id == Document.id)
             .where(
                 *conditions,
@@ -131,6 +143,7 @@ async def search_documents(
         statement = (
             select(*columns, literal(None).label("chunk_id"), literal(0).label("score"))
             .outerjoin(Analysis, analysis_join)
+            .outerjoin(chats, chats.c.document_id == Document.id)
             .where(*conditions)
         )
 
@@ -139,8 +152,14 @@ async def search_documents(
     )
 
     newest = (Document.created_at.desc(), Document.id.desc())
-    by_relevance = q and filters.sort != "newest"
-    order = (literal_column("score").desc(), *newest) if by_relevance else newest
+    order: tuple[Any, ...]
+    if filters.sort == "recent_chat":
+        # Documents with chats first, latest chat first; then the rest, newest first.
+        order = (chats.c.last_chat_at.desc().nulls_last(), *newest)
+    elif q and filters.sort != "newest":
+        order = (literal_column("score").desc(), *newest)
+    else:
+        order = newest
     rows = (
         await session.execute(
             statement.options(defer(Document.text))
@@ -167,6 +186,8 @@ async def search_documents(
             tags=row[1],
             doc_type=row[2],
             snippet=snippet_parts(headlines[row.chunk_id]) if row.chunk_id in headlines else None,
+            chat_message_count=int(row.chat_message_count),
+            last_chat_at=row.last_chat_at,
         )
         for row in rows
     ]

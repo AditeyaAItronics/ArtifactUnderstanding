@@ -8,6 +8,7 @@ import {
   reanalyzeDocument,
   type DocumentDetail,
 } from '../api/client'
+import { ChatPanel } from '../documents/ChatPanel'
 import { STATUS_LABELS, formatDate, formatDocType, formatSize, isProcessing } from '../documents/format'
 import { POLL_INTERVAL_MS } from './LibraryPage'
 
@@ -123,80 +124,85 @@ export function DocumentPage() {
         <span className={`badge ${document.status}`}>{STATUS_LABELS[document.status]}</span>
       </header>
 
-      <section className="panel" aria-label="Analysis">
-        {processing && (
-          <p className="muted">Analyzing this document… This usually takes under a minute.</p>
-        )}
-        {document.status === 'failed' && document.error && (
-          <p className="error" role="alert">
-            {document.error}
-          </p>
-        )}
-        {analysis && (
-          <>
-            <h3>Summary</h3>
-            <p>{analysis.summary}</p>
-            <h3>Key points</h3>
-            <ul>
-              {analysis.key_points.map((point, index) => (
-                <li key={index}>{point}</li>
-              ))}
-            </ul>
-            <h3>Tags</h3>
-            <p className="tags">
-              {analysis.tags.map((tag) => (
-                <span key={tag} className="tag">
-                  {tag}
-                </span>
-              ))}
+      <div className="document-columns">
+        <div className="document-main">
+          <section className="panel" aria-label="Analysis">
+            {processing && (
+              <p className="muted">Analyzing this document… This usually takes under a minute.</p>
+            )}
+            {document.status === 'failed' && document.error && (
+              <p className="error" role="alert">
+                {document.error}
+              </p>
+            )}
+            {analysis && (
+              <>
+                <h3>Summary</h3>
+                <p>{analysis.summary}</p>
+                <h3>Key points</h3>
+                <ul>
+                  {analysis.key_points.map((point, index) => (
+                    <li key={index}>{point}</li>
+                  ))}
+                </ul>
+                <h3>Tags</h3>
+                <p className="tags">
+                  {analysis.tags.map((tag) => (
+                    <span key={tag} className="tag">
+                      {tag}
+                    </span>
+                  ))}
+                </p>
+              </>
+            )}
+          </section>
+
+          {actionError && (
+            <p className="error" role="alert">
+              {actionError}
             </p>
-          </>
-        )}
-      </section>
+          )}
 
-      {actionError && (
-        <p className="error" role="alert">
-          {actionError}
-        </p>
-      )}
+          <div className="actions">
+            {canReanalyze && (
+              <button type="button" disabled={busy} onClick={() => void reanalyze(document.id)}>
+                Re-analyze
+              </button>
+            )}
+            {text === null && document.char_count > 0 && (
+              <button type="button" onClick={() => void showText(document.id)}>
+                Show extracted text
+              </button>
+            )}
+            {!confirmingDelete && (
+              <button type="button" className="danger" disabled={busy} onClick={() => setConfirmingDelete(true)}>
+                Delete
+              </button>
+            )}
+          </div>
 
-      <div className="actions">
-        {canReanalyze && (
-          <button type="button" disabled={busy} onClick={() => void reanalyze(document.id)}>
-            Re-analyze
-          </button>
-        )}
-        {text === null && document.char_count > 0 && (
-          <button type="button" onClick={() => void showText(document.id)}>
-            Show extracted text
-          </button>
-        )}
-        {!confirmingDelete && (
-          <button type="button" className="danger" disabled={busy} onClick={() => setConfirmingDelete(true)}>
-            Delete
-          </button>
-        )}
-      </div>
+          {confirmingDelete && (
+            <div className="confirm" role="alertdialog" aria-label="Delete document">
+              <p>Delete “{document.filename}” with its analysis and chat? This can't be undone.</p>
+              <button type="button" className="danger" disabled={busy} onClick={() => void remove(document.id)}>
+                Delete permanently
+              </button>
+              <button type="button" disabled={busy} onClick={() => setConfirmingDelete(false)}>
+                Cancel
+              </button>
+            </div>
+          )}
 
-      {confirmingDelete && (
-        <div className="confirm" role="alertdialog" aria-label="Delete document">
-          <p>Delete “{document.filename}” with its analysis and chat? This can't be undone.</p>
-          <button type="button" className="danger" disabled={busy} onClick={() => void remove(document.id)}>
-            Delete permanently
-          </button>
-          <button type="button" disabled={busy} onClick={() => setConfirmingDelete(false)}>
-            Cancel
-          </button>
+          {textError && <p className="error">{textError}</p>}
+          {text !== null && (
+            <section className="panel" aria-label="Extracted text">
+              <h3>Extracted text</h3>
+              <pre className="extracted">{text}</pre>
+            </section>
+          )}
         </div>
-      )}
-
-      {textError && <p className="error">{textError}</p>}
-      {text !== null && (
-        <section className="panel" aria-label="Extracted text">
-          <h3>Extracted text</h3>
-          <pre className="extracted">{text}</pre>
-        </section>
-      )}
+        {document.char_count > 0 && <ChatPanel documentId={document.id} />}
+      </div>
     </article>
   )
 }

@@ -30,7 +30,11 @@ Design and milestones: [docs/plans/2026-12-20-artifact-understanding-plan.md](do
   passages, filters by tag and type, and "Best match" or "Newest" order. Search and filters
   live in the page address, so back/forward and shared links keep them.
 
-Chat comes in a later milestone.
+- Milestone 7 (chat): ask questions about one document and get answers from its text only,
+  with quotes. Conversations are saved per document and can be cleared. The library shows
+  chat activity on each row, a "Recently chatted" order, and a Recent chats panel.
+
+Hardening and deployment come next.
 
 ## Google sign-in setup
 
@@ -133,6 +137,13 @@ The model is `GROQ_MODEL` (default `groq/openai/gpt-oss-120b`). Groq retires mod
 analysis fails with a "model does not exist" error in the logs, pick another from
 `GET https://api.groq.com/openai/v1/models`.
 
+**Groq free-tier limits are tight.** On the free tier, `openai/gpt-oss-120b` allows 100 requests
+per day, and `openai/gpt-oss-20b` allows 10 requests and 8,000 tokens per minute. Each
+analysis uses 1 request for a short document and many for a long one, and a chat question
+that searches a long document makes several. When a limit is hit, analysis ends as Failed
+("busy", with Re-analyze) and chat answers 503 "busy". Retries wait a few seconds, which
+covers per-minute limits but not the daily one. For real use, upgrade the Groq tier.
+
 Tests never call Groq: they use a fake model, and the test setup removes `GROQ_*` variables
 from the environment.
 
@@ -160,9 +171,13 @@ from the environment.
 | POST | `/api/auth/logout` | Clears the session (`204`) |
 | GET | `/api/me` | Current user `{id, email, name, avatar_url}` or `401` |
 | POST | `/api/documents` | Upload one file (multipart field `file`). `201` with the document; `400`/`413`/`415` with a reason; `409` at the per-user limit |
-| GET | `/api/documents?q=&tag=&doc_type=&status=&sort=&page=&page_size=` | Your documents, newest first (`page_size` up to 50). With `q` (up to 200 characters): best match first unless `sort=newest`, and each content match carries `snippet`, a list of `{text, match}` parts |
+| GET | `/api/documents?q=&tag=&doc_type=&status=&sort=&page=&page_size=` | Your documents, newest first (`page_size` up to 50), each with `chat_message_count` and `last_chat_at`; `sort=recent_chat` puts the most recently chatted first. With `q` (up to 200 characters): best match first unless `sort=newest`, and each content match carries `snippet`, a list of `{text, match}` parts |
 | GET | `/api/facets` | Your tags and document types with counts, for the filters |
 | GET | `/api/documents/{id}` | One document with its analysis (`null` until ready) |
+| GET | `/api/documents/{id}/chat` | The conversation for that document, oldest first |
+| POST | `/api/documents/{id}/chat` | Ask a question (`{"message": "..."}`, up to 2000 characters). Returns `question` and `answer`. `409` when the file had no text, `503` when the AI is busy or `GROQ_API_KEY` is missing, `502` when it fails |
+| DELETE | `/api/documents/{id}/chat` | Clear the conversation (`204`) |
+| GET | `/api/chats/recent?limit=` | Your latest conversations (default 5, up to 20), with the last question |
 | POST | `/api/documents/{id}/reanalyze` | Analyze again (`202`); `409` while in progress or when the file had no text; `503` without `GROQ_API_KEY` |
 | GET | `/api/documents/{id}/text` | Its extracted text |
 | DELETE | `/api/documents/{id}` | Delete it with its chunks, analysis and chat (`204`) |

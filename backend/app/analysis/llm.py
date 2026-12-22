@@ -4,10 +4,12 @@ Each call runs a fresh single-turn agent with an in-memory session, so ADK store
 nothing: everything user-owned stays in our own RLS-protected tables.
 """
 
-from typing import Any, Protocol
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any, Literal, Protocol
 
 from google.adk.agents import LlmAgent
 from google.adk.agents.readonly_context import ReadonlyContext
+from google.adk.events import Event
 from google.adk.models.lite_llm import LiteLlm
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
@@ -31,6 +33,24 @@ class TextGenerator(Protocol):
     async def generate(self, *, instruction: str, prompt: str) -> str: ...
 
 
+Role = Literal["user", "assistant"]
+Turn = tuple[Role, str]
+Tool = Callable[..., Awaitable[str]]
+
+
+class ChatModel(Protocol):
+    model_name: str
+
+    async def converse(
+        self,
+        *,
+        instruction: str,
+        history: Sequence[Turn],
+        message: str,
+        tools: Sequence[Tool] = (),
+    ) -> str: ...
+
+
 _TRANSIENT_ERRORS: tuple[type[Exception], ...] = (
     litellm_errors.RateLimitError,
     litellm_errors.ServiceUnavailableError,
@@ -52,25 +72,60 @@ class AdkGenerator:
         self._config = types.GenerateContentConfig(temperature=temperature)
 
     async def generate(self, *, instruction: str, prompt: str) -> str:
+        return await self._run("analyst", instruction, (), prompt, ())
+
+    async def converse(
+        self,
+        *,
+        instruction: str,
+        history: Sequence[Turn],
+        message: str,
+        tools: Sequence[Tool] = (),
+    ) -> str:
+        return await self._run("assistant", instruction, history, message, tools)
+
+    async def _run(
+        self,
+        name: str,
+        instruction: str,
+        history: Sequence[Turn],
+        message: str,
+        tools: Sequence[Tool],
+    ) -> str:
         # A function, not a string: ADK fills {placeholders} in string instructions from
         # session state, which would break instructions that show a JSON example.
         def provide_instruction(_context: ReadonlyContext) -> str:
             return instruction
 
         agent = LlmAgent(
-            name="analyst",
+            name=name,
             model=self._llm,
             instruction=provide_instruction,
             generate_content_config=self._config,
+            tools=list(tools),
         )
         sessions = InMemorySessionService()
         runner = Runner(app_name=APP_NAME, agent=agent, session_service=sessions)
         text = ""
         try:
-            session = await sessions.create_session(app_name=APP_NAME, user_id="analysis")
-            message = types.Content(role="user", parts=[types.Part(text=prompt)])
+            session = await sessions.create_session(app_name=APP_NAME, user_id="caller")
+            # Earlier turns are replayed as session events, so the model sees a real
+            # conversation. The session lives only for this call.
+            for role, content in history:
+                await sessions.append_event(
+                    session,
+                    Event(
+                        author="user" if role == "user" else name,
+                        invocation_id="history",
+                        content=types.Content(
+                            role="user" if role == "user" else "model",
+                            parts=[types.Part(text=content)],
+                        ),
+                    ),
+                )
+            new_message = types.Content(role="user", parts=[types.Part(text=message)])
             async for event in runner.run_async(
-                user_id="analysis", session_id=session.id, new_message=message
+                user_id="caller", session_id=session.id, new_message=new_message
             ):
                 if event.error_code:
                     # ADK catches provider exceptions and reports them as events, with

@@ -110,7 +110,12 @@ async def list_documents(
         hits, total = await search.search_documents(
             session, user.id, filters, page=page, page_size=page_size
         )
-        items = [DocumentOut.build(h.document, h.tags, h.doc_type, h.snippet) for h in hits]
+        items = [
+            DocumentOut.build(
+                h.document, h.tags, h.doc_type, h.snippet, h.chat_message_count, h.last_chat_at
+            )
+            for h in hits
+        ]
     return DocumentPage(items=items, total=total, page=page, page_size=page_size)
 
 
